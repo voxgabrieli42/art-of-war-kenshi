@@ -69,3 +69,27 @@ test('a world can be saved mid-way and the run resumed many times without changi
   for (let i = 0; i < 9; i++) { run(hopped, 100); hopped = deserialize(serialize(hopped)); }
   assert.deepEqual(snapshot(hopped), snapshot(straight));
 });
+
+test('saves written before newer features existed still load and keep running', () => {
+  const w = createWorld({ seed: 7, bots: 6 }); run(w, 300);
+  const d = JSON.parse(serialize(w));
+  // Age the save: strip everything diplomacy, armies, forts and the court added after the first version.
+  for (const k of ['vassals', 'armies', 'nextArmyId', 'routes', 'bounties', 'nextBountyId', 'nextMemberId', 'activity', 'onlinePlayers']) delete d.world[k];
+  for (const [, war] of d.world.wars.__map) { delete war.score; delete war.reason; }
+  for (const s of d.world.sites) delete s.buildings.fort;
+  for (const [, f] of d.world.factions.__map) { delete f.members; delete f.laws; delete f.justice; delete f.spies; delete f.grudge; }
+  const r = deserialize(JSON.stringify(d));
+  assert.ok(r.vassals instanceof Map && r.armies instanceof Map && r.routes instanceof Map);
+  for (const war of r.wars.values()) assert.ok(war.score && war.reason);
+  assert.doesNotThrow(() => run(r, 400), 'an old save keeps running');
+  for (const f of r.factions.values()) { assert.equal(f.members.filter((m) => m.rank === 'ruler').length, 1); assert.ok(Number.isFinite(f.treasury) && Number.isFinite(f.cohesion) && Number.isFinite(f.justice)); }
+  for (const s of r.sites) { assert.ok(Number.isFinite(s.garrison) && Number.isFinite(s.pop) && s.buildings.fort >= 0); }
+});
+
+test('the real saved world from before the diplomacy and army features loads, if it is present', () => {
+  const file = new URL('../data/world.json', import.meta.url).pathname;
+  if (!fs.existsSync(file)) return;
+  const r = loadFromFile(file);
+  assert.ok(r && r.vassals instanceof Map && r.armies instanceof Map);
+  assert.doesNotThrow(() => run(r, 50));
+});

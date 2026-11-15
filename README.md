@@ -1,0 +1,27 @@
+# Art Of War Kenshi
+
+A persistent, war-driven world for a Kenshi multiplayer server: nations rise and fall, generals march armies
+across a seasonal map, and players join factions as rulers, officers or soldiers. Inspired by Sun Tzu's
+*The Art of War* (supply, terrain, intelligence, costly sieges, avoiding needless war).
+
+The design lives in [`docs/DESIGN.md`](docs/DESIGN.md).
+
+## Layout
+| Folder | What it is |
+|---|---|
+| `strategic-server/` | The engine-independent strategic layer: world, factions, hierarchy and law, wars, armies, trade, bounties, espionage, save/resume, plus the live web dashboard. Plain Node, no dependencies. |
+| `loadtest/` | A Linux build of the community Kenshi multiplayer server and a bot swarm with a web monitor, used to measure how many players the sync layer can carry. |
+| `research/` | Read-only clones of the existing Kenshi multiplayer projects and tooling (third-party licences apply; see the design doc). |
+| `docs/` | The design document, including measured findings. |
+
+## Run it
+```bash
+cd strategic-server
+npm test                                  # 70+ tests
+pm2 start ecosystem.config.cjs            # dashboard on http://127.0.0.1:4040 (local only)
+node src/cli.js --seed=1 --ticks=2000     # headless simulation, writes SVG maps to out/
+```
+View it from your own machine through an SSH tunnel: `ssh -L 4040:localhost:4040 <user>@<server>`.
+The world autosaves every 30 s to `strategic-server/data/world.json` and resumes on restart.
+
+Ports used: 4040 (dashboard), 4041 (swarm monitor), 4050 (load-test game server, UDP).

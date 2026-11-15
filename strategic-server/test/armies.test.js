@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createWorld, run, step, snapshot, declareWar, issueOrder, raiseArmy, marchArmy, retreatArmy, disbandArmy, armiesOf, maxArmies, seasonOf, rulerOf } from '../src/sim.js';
 import { hopCost, stepArmies } from '../src/armies.js';
+import { getMods } from '../src/hierarchy.js';
 import { serialize, deserialize } from '../src/persist.js';
 
 const key = (a, b) => (a < b ? `${a}-${b}` : `${b}-${a}`);
@@ -109,6 +110,24 @@ test('walls and forts make a siege far costlier for the attacker', () => {
   for (const seed of [1, 4, 8, 12, 16, 20]) { const o = lostIn(seed, 0), f = lostIn(seed, 3); open += o; fort += f; if (f > o) worse++; }
   assert.equal(worse, 6, 'in every trial the fortified place cost the besieger more men');
   assert.ok(fort > open * 1.3, `fortifications should cost much more (${fort.toFixed(0)} vs ${open.toFixed(0)} men)`);
+});
+
+test('a siege round costs the besieger exactly the defenders\' blows plus a toll for each wall and fort', () => {
+  const lossWith = (wall, fort) => {
+    const { w, a, b, from, target } = front(2);
+    w.rng.range = () => 1; // fix the dice so the loss can be computed exactly
+    from.garrison = 500; target.garrison = 300; target.pop = 100; target.buildings.wall = wall; target.buildings.fort = fort;
+    const army = w.armies.get(raiseArmy(w, a.id, { from: from.id, troops: 400 }).army); army.site = target.id;
+    const T = army.troops, works = 1 + 0.35 * wall + 0.6 * fort;
+    const D = (target.garrison + target.pop * 0.02) * target.defense * works * getMods(b).defense;
+    stepArmies(w);
+    return { lost: T - army.troops, blows: D * 0.1, toll: T * 0.008 * (wall + fort) };
+  };
+  for (const [wall, fort] of [[0, 0], [2, 0], [0, 2], [3, 1]]) {
+    const r = lossWith(wall, fort);
+    assert.ok(Math.abs(r.lost - (r.blows + r.toll)) < 1e-6, `wall ${wall}, fort ${fort}: lost ${r.lost.toFixed(4)} should be blows ${r.blows.toFixed(4)} + toll ${r.toll.toFixed(4)}`);
+    if (wall + fort > 0) assert.ok(r.toll > 0);
+  }
 });
 
 test('armies live off supply: it drains abroad, attrition follows, and it refills at home', () => {

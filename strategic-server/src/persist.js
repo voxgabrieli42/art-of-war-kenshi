@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { makeRng } from './rng.js';
 import { reindex } from './sim.js';
+import { initHierarchy } from './hierarchy.js';
 
 const VERSION = 1;
 
@@ -22,8 +23,23 @@ export function deserialize(text) {
   if (!d || d.version !== VERSION || !d.world || !Array.isArray(d.world.sites)) throw new Error('not a recognised world save (version mismatch or corrupt file)');
   const rng = makeRng(d.world.seed); rng.setState(d.rngState);
   const w = { ...d.world, rng };
+  migrate(w);
   reindex(w);
   return w;
+}
+
+// Saves written by an older version lack the fields later features added. Fill them with neutral
+// defaults so an old world keeps running under new code instead of crashing on the first tick.
+function migrate(w) {
+  w.vassals ||= new Map(); w.armies ||= new Map(); w.nextArmyId ||= 1;
+  w.routes ||= new Map(); w.bounties ||= []; w.nextBountyId ||= 1; w.nextMemberId ||= 1;
+  w.activity ??= 1; w.onlinePlayers ??= 0; w.chronicle ||= new Map(); w.truces ||= new Map(); w.alliances ||= new Set();
+  for (const war of w.wars.values()) { war.score ||= { [war.a]: 0, [war.b]: 0 }; war.reason ||= 'conquest'; }
+  for (const s of w.sites) { s.buildings.fort ??= 0; }
+  for (const f of w.factions.values()) {
+    f.spies ||= {}; f.grudge ||= {}; f.online ??= true; f.offlineLosses ??= 0; f.momentum ??= 0;
+    if (!f.members || !f.members.length || !f.laws) initHierarchy(w, f); // a save from before courts existed gets a fresh court
+  }
 }
 
 // Write to a temporary file and rename, so a crash mid-save never leaves a half-written world behind.

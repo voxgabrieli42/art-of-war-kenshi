@@ -4,8 +4,9 @@ node_modules/
 data/
 out/
 *.log
-# third-party clones (own .git each)
-research/
+# third-party clones (own .git each); only the provenance note is kept
+research/*
+!research/SOURCES.md
 loadtest/vendor/
 # build artifacts
 loadtest/build/

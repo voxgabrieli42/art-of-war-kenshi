@@ -1,4 +1,4 @@
-# Kenshi Multiplayer: Faction Warfare Project: Design Doc
+# Art Of War Kenshi: Design Doc
 
 Status: draft v0.1, 2026-11-15. Living document; add ideas at the bottom.
 
@@ -157,9 +157,9 @@ Deterministic, seeded simulation on a graph of sites (120 by default). One tick 
   yet; NPC aggression does not yet scale with online player count; `npm run sim -- --svg=250`
   writes map frames to `out/` (renderer not yet visually reviewed).
 
-### 10.2 Live dashboard ("Wasteland Chronicle")
+### 10.2 Live dashboard
 `strategic-server/src/server.js`, port 4040, bound to 127.0.0.1 only (controls, no auth; rejects
-non-local Host/Origin headers). Under pm2 as `wasteland-chronicle`.
+non-local Host/Origin headers). Under pm2 as `art-of-war-kenshi`.
 - Live map (SSE stream), a card per nation with its actions grouped by category
   (war, conquest, diplomacy, growth, upheaval, disaster), a filterable global feed, and a list of
   fallen nations with how and when they died. Click a place on the map to focus that nation.
