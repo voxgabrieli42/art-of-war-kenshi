@@ -1,0 +1,123 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createWorld, step, snapshot, courtOf, issueOrder } from './sim.js';
+import { saveToFile, loadFromFile } from './persist.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT || 4040);
+const HOST = process.env.HOST || '127.0.0.1'; // localhost only: the dashboard has controls and no auth
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+const cfg = { seed: Number(process.env.SEED || 1), sites: 120, bots: Number(process.env.BOTS || 12), startFactions: 6 };
+const SAVE_FILE = path.join(process.env.DATA_DIR || path.join(here, '..', 'data'), 'world.json');
+const state = { paused: false, speed: Number(process.env.SPEED || 6), carry: 0, lastSeq: 0, savedAt: null, saveBytes: 0, resumed: false, saveError: null };
+let world = null;
+if (process.env.FRESH !== '1') {
+  try { world = loadFromFile(SAVE_FILE); if (world) { state.resumed = true; cfg.seed = world.seed; console.log(`resumed saved world at day ${world.tick}`); } }
+  catch (e) { // keep the unreadable file for inspection rather than overwriting it
+    const bad = `${SAVE_FILE}.corrupt-${Date.now()}`; try { fs.renameSync(SAVE_FILE, bad); } catch { /* ignore */ }
+    console.error(`saved world unreadable (${e.message}); moved to ${bad}; starting a fresh world`);
+  }
+}
+world ||= createWorld(cfg);
+function save() {
+  try { state.saveBytes = saveToFile(world, SAVE_FILE); state.savedAt = Date.now(); state.saveError = null; return true; }
+  catch (e) { state.saveError = e.message; console.error('save failed:', e.message); return false; }
+}
+const clients = new Set();
+
+const html = () => fs.readFileSync(path.join(here, '..', 'public', 'index.html'));
+const json = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)); };
+
+function chronicles() {
+  return [...world.chronicle.values()].map((c) => {
+    const counts = {};
+    for (const e of c.events) counts[e.category] = (counts[e.category] || 0) + 1;
+    return { id: c.id, name: c.name, leader: c.leader, archetype: c.archetype, kind: c.kind, born: c.born, died: c.died, cause: c.cause, parent: c.parent, counts };
+  });
+}
+const meta = () => ({ paused: state.paused, speed: state.speed, seed: cfg.seed, bots: cfg.bots, savedAt: state.savedAt, saveBytes: state.saveBytes, resumed: state.resumed, saveError: state.saveError });
+
+function broadcast() {
+  if (!clients.size) { state.lastSeq = world.seq; return; }
+  const events = world.events.filter((e) => e.seq > state.lastSeq);
+  state.lastSeq = world.seq;
+  const payload = `event: tick\ndata: ${JSON.stringify({ meta: meta(), snapshot: snapshot(world), events })}\n\n`;
+  for (const c of clients) c.write(payload);
+}
+
+setInterval(() => {
+  if (!state.paused) {
+    state.carry += state.speed / 4; // loop runs 4x per second
+    const n = Math.floor(state.carry);
+    state.carry -= n;
+    for (let i = 0; i < n; i++) step(world);
+  }
+  broadcast();
+}, 250);
+
+setInterval(save, Number(process.env.AUTOSAVE_MS || 30000)); // autosave
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { save(); process.exit(0); });
+
+const LOCAL = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+
+const server = http.createServer((req, res) => {
+  // Reject DNS-rebinding / cross-site requests: the page is meant to be opened on this host only.
+  if (!LOCAL.test(req.headers.host || '')) { res.writeHead(403); return res.end('forbidden host'); }
+  const url = new URL(req.url, 'http://localhost');
+  if (req.method === 'GET' && url.pathname === '/') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); return res.end(html()); }
+  if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, { meta: meta(), snapshot: snapshot(world), chronicles: chronicles() });
+  if (req.method === 'GET' && url.pathname === '/api/feed') return json(res, 200, { events: world.events.slice(-600) });
+  if (req.method === 'GET' && url.pathname === '/api/chronicles') return json(res, 200, { chronicles: chronicles() });
+  const m = url.pathname.match(/^\/api\/chronicle\/(\d+)$/);
+  if (req.method === 'GET' && m) { const c = world.chronicle.get(Number(m[1])); return c ? json(res, 200, c) : json(res, 404, { error: 'unknown faction' }); }
+  const fm = url.pathname.match(/^\/api\/faction\/(\d+)(\/order)?$/);
+  if (req.method === 'GET' && fm && !fm[2]) { const f = world.factions.get(Number(fm[1])); return f ? json(res, 200, courtOf(world, f)) : json(res, 404, { error: 'unknown faction' }); }
+  if (req.method === 'POST' && fm && fm[2]) {
+    const origin = req.headers.origin;
+    if (origin && !LOCAL.test(new URL(origin).host)) { res.writeHead(403); return res.end('forbidden origin'); }
+    let body = ''; req.on('data', (d) => { body += d; if (body.length > 1024) req.destroy(); });
+    req.on('end', () => {
+      let o; try { o = JSON.parse(body || '{}'); } catch { return json(res, 400, { error: 'bad json' }); }
+      const clean = {};
+      for (const k of ['type', 'job', 'rank', 'offence', 'punishment', 'building', 'name', 'kind']) if (typeof o[k] === 'string') clean[k] = o[k].slice(0, 40);
+      for (const k of ['actor', 'member', 'site', 'from', 'to', 'amount', 'days']) if (Number.isFinite(o[k])) clean[k] = o[k];
+      json(res, 200, issueOrder(world, Number(fm[1]), clean));
+    });
+    return;
+  }
+  if (req.method === 'GET' && url.pathname === '/stream') {
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
+    res.write(`event: tick\ndata: ${JSON.stringify({ meta: meta(), snapshot: snapshot(world), events: [] })}\n\n`);
+    clients.add(res); req.on('close', () => clients.delete(res)); return;
+  }
+  if (req.method === 'POST' && url.pathname === '/api/save') {
+    const origin = req.headers.origin;
+    if (origin && !LOCAL.test(new URL(origin).host)) { res.writeHead(403); return res.end('forbidden origin'); }
+    return json(res, save() ? 200 : 500, meta());
+  }
+  if (req.method === 'POST' && url.pathname === '/api/control') {
+    const origin = req.headers.origin;
+    if (origin && !LOCAL.test(new URL(origin).host)) { res.writeHead(403); return res.end('forbidden origin'); }
+    let body = '';
+    req.on('data', (d) => { body += d; if (body.length > 1024) req.destroy(); });
+    req.on('end', () => {
+      let c; try { c = JSON.parse(body || '{}'); } catch { return json(res, 400, { error: 'bad json' }); }
+      if (typeof c.paused === 'boolean') state.paused = c.paused;
+      if (Number.isFinite(c.speed)) state.speed = clamp(c.speed, 0.5, 60);
+      if (c.reset) {
+        cfg.seed = Number.isFinite(c.reset.seed) ? c.reset.seed >>> 0 : cfg.seed;
+        cfg.bots = Number.isFinite(c.reset.bots) ? clamp(Math.floor(c.reset.bots), 0, 100) : cfg.bots;
+        world = createWorld(cfg); state.lastSeq = 0; state.carry = 0; state.resumed = false; save();
+      }
+      json(res, 200, meta());
+    });
+    return;
+  }
+  res.writeHead(404); res.end('not found');
+});
+
+server.listen(PORT, HOST, () => console.log(`strategic live dashboard on http://${HOST}:${PORT}  (seed ${cfg.seed}, ${cfg.bots} bot players)`));
+export { server };

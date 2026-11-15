@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Wasteland Chronicle</title>
+<style>
+  :root {
+    --bg:#14161a; --panel:#1b1e24; --panel2:#23272f; --line:#2f343d; --text:#e6e3dc; --dim:#9a9a94;
+    --war:#ff5a52; --conquest:#ff9f43; --diplomacy:#4dc3ff; --growth:#6fd47a; --upheaval:#c58bff; --disaster:#e6d34d; --other:#888;
+    --trade:#e6c35a; --bounty:#ff7ab6; --intrigue:#5ee0c0; --presence:#a0a0ff; --law:#d6a65c; --court:#8ec9c9;
+  }
+  @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) {
+    --bg:#f2efe8; --panel:#fbf9f4; --panel2:#ebe6db; --line:#d4cdbd; --text:#26231d; --dim:#6c675c;
+    --war:#c8372f; --conquest:#bf6a12; --diplomacy:#1273a8; --growth:#2e8a3c; --upheaval:#7a3fb3; --disaster:#8c7a00;
+    --trade:#8c6d00; --bounty:#b0287a; --intrigue:#0f7d68; --presence:#4a4ab0; --law:#8a5a12; --court:#2f7f7f; } }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 system-ui,sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--panel); position:sticky; top:0; z-index:5; }
+  header h1 { font-size:16px; margin:0 8px 0 0; letter-spacing:.04em; }
+  .stat { color:var(--dim); } .stat b { color:var(--text); font-variant-numeric:tabular-nums; }
+  header .spacer { flex:1; }
+  button, input, select { font:inherit; color:var(--text); background:var(--panel2); border:1px solid var(--line); border-radius:6px; padding:4px 10px; }
+  button { cursor:pointer; } button:hover { border-color:var(--dim); }
+  input[type=number] { width:70px; } input[type=range] { padding:0; width:110px; }
+  main { display:grid; grid-template-columns:minmax(320px,1fr) minmax(340px,1fr); gap:14px; padding:14px 16px; }
+  @media (max-width:900px) { main { grid-template-columns:1fr; } }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .panel h2 { font-size:13px; margin:0; padding:9px 12px; border-bottom:1px solid var(--line); color:var(--dim); text-transform:uppercase; letter-spacing:.06em; display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  #map { width:100%; height:auto; display:block; background:var(--bg); }
+  .tabs { display:flex; gap:4px; } .tabs button { padding:2px 9px; font-size:12px; } .tabs button.on { background:var(--line); border-color:var(--dim); }
+  .list { max-height:78vh; overflow:auto; }
+  .card { border-bottom:1px solid var(--line); padding:9px 12px; }
+  .card .top { display:flex; align-items:center; gap:8px; cursor:pointer; }
+  .sw { width:12px; height:12px; border-radius:3px; flex:none; }
+  .name { font-weight:600; } .sub { color:var(--dim); font-size:12px; }
+  .badge { font-size:11px; border:1px solid var(--line); border-radius:99px; padding:0 7px; color:var(--dim); }
+  .badge.player { color:var(--text); border-color:var(--text); }
+  .bar { height:5px; background:var(--panel2); border-radius:3px; overflow:hidden; margin-top:5px; } .bar i { display:block; height:100%; }
+  .chips { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
+  .chip { font-size:11px; padding:0 7px; border-radius:99px; border:1px solid currentColor; font-variant-numeric:tabular-nums; }
+  .detail { margin-top:8px; padding-left:20px; }
+  .cat { font-size:11px; text-transform:uppercase; letter-spacing:.06em; margin:8px 0 2px; }
+  .ev { font-size:13px; padding:2px 0; } .ev time { color:var(--dim); font-variant-numeric:tabular-nums; margin-right:6px; }
+  .feedline { padding:5px 12px; border-bottom:1px solid var(--line); font-size:13px; display:flex; gap:8px; }
+  .feedline .tag { flex:none; width:78px; font-size:11px; text-transform:uppercase; letter-spacing:.05em; padding-top:1px; }
+  .filters { display:flex; flex-wrap:wrap; gap:6px 12px; padding:8px 12px; border-bottom:1px solid var(--line); font-size:12px; }
+  .filters label { display:flex; align-items:center; gap:4px; cursor:pointer; }
+  .law{color:var(--law)} .court{color:var(--court)}
+  .trade{color:var(--trade)} .bounty{color:var(--bounty)} .intrigue{color:var(--intrigue)} .presence{color:var(--presence)}
+  .war{color:var(--war)} .conquest{color:var(--conquest)} .diplomacy{color:var(--diplomacy)} .growth{color:var(--growth)} .upheaval{color:var(--upheaval)} .disaster{color:var(--disaster)} .other{color:var(--other)}
+  .empty { padding:18px; color:var(--dim); }
+  .courtbox { margin:10px 0 2px 20px; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--panel2); font-size:12px; }
+  .courtbox h4 { margin:0 0 4px; font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--dim); }
+  .laws { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:4px 10px; margin-bottom:8px; }
+  .laws label { display:flex; justify-content:space-between; gap:6px; align-items:center; }
+  .courtbox select, .courtbox input { font-size:12px; padding:1px 4px; }
+  table.mem { width:100%; border-collapse:collapse; } table.mem td, table.mem th { padding:2px 4px; text-align:left; border-bottom:1px solid var(--line); white-space:nowrap; }
+  table.mem th { color:var(--dim); font-weight:500; font-size:11px; }
+  .mini { font-size:11px; padding:0 6px; cursor:pointer; } .jail { color:var(--war); } .reb { color:var(--conquest); }
+  #toast { position:fixed; bottom:14px; right:14px; background:var(--panel); border:1px solid var(--line); padding:8px 14px; border-radius:8px; display:none; z-index:9; }
+  #status { font-size:12px; color:var(--dim); }
+</style>
+</head>
+<body>
+<header>
+  <h1>WASTELAND CHRONICLE</h1>
+  <span class="stat">Day <b id="s-tick">0</b></span>
+  <span class="stat">Nations <b id="s-fac">0</b></span>
+  <span class="stat">Players <b id="s-pl">0</b></span>
+  <span class="stat">Wars <b id="s-war">0</b></span>
+  <span class="stat">Routes <b id="s-routes">0</b></span>
+  <span class="stat">Bounties <b id="s-bounty">0</b></span>
+  <span class="stat" title="NPC activity multiplier: rises when few players are online">Online <b id="s-online">0</b> · NPC activity <b id="s-act">1</b></span>
+  <span class="stat">Cities <b id="s-city">0</b></span>
+  <span class="spacer"></span>
+  <button id="pause">Pause</button>
+  <label class="stat">Speed <input id="speed" type="range" min="1" max="40" value="6"> <b id="speedv">6</b>/s</label>
+  <label class="stat">Seed <input id="seed" type="number" value="1"></label>
+  <label class="stat">Bots <input id="bots" type="number" value="12" min="0" max="100"></label>
+  <button id="reset">New world</button>
+  <button id="save" title="Worlds autosave every 30 s and resume after a restart">Save now</button> <span class="stat" id="saved"></span>
+  <span id="status">connecting…</span>
+</header>
+<div id="toast"></div>
+<main>
+  <section class="panel"><h2>Territory map <span class="sub" id="maphint">hover a place · click to focus a nation</span></h2><svg id="map" viewBox="0 0 1000 1000" role="img" aria-label="Territory map"></svg></section>
+  <section class="panel">
+    <h2>
+      <span class="tabs"><button data-tab="fac" class="on">Nations</button><button data-tab="feed">Live feed</button><button data-tab="board">Board</button><button data-tab="fallen">Fallen</button></span>
+      <span class="sub" id="count"></span>
+    </h2>
+    <div id="tab-fac" class="list"></div>
+    <div id="tab-feed" class="list" hidden><div class="filters" id="filters"></div><div id="feed"></div></div>
+    <div id="tab-board" class="list" hidden></div>
+    <div id="tab-fallen" class="list" hidden></div>
+  </section>
+</main>
+<script>
+(() => {
+  'use strict';
+  const CATS = ['war', 'conquest', 'diplomacy', 'trade', 'bounty', 'intrigue', 'law', 'court', 'growth', 'upheaval', 'disaster', 'presence'];
+  const CATLABEL = { war: 'War', conquest: 'Conquest', diplomacy: 'Diplomacy', trade: 'Trade', bounty: 'Bounties', intrigue: 'Intrigue', growth: 'Growth', upheaval: 'Upheaval', disaster: 'Disaster', presence: 'Presence', law: 'Law', court: 'Court', other: 'Other' };
+  const TIERS = ['camp', 'outpost', 'village', 'town', 'city'];
+  const $ = (id) => document.getElementById(id);
+  const hue = (id) => (id * 137.508) % 360;
+  const col = (id) => `hsl(${hue(id)},65%,55%)`;
+  const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+  const courts = new Map();
+  const PUNISH = ['none', 'fine', 'jail', 'banish'], JOBLIST = ['unassigned', 'gatherer', 'builder', 'engineer', 'researcher', 'scientist', 'soldier', 'guard', 'merchant', 'police'];
+  let snap = null, meta = {}, chron = new Map(), byFac = new Map(), feed = [], open = new Set(), focus = null, tab = 'fac';
+  const enabled = new Set(CATS.concat('other'));
+  const MAXF = 80;
+
+  function addEvent(e) {
+    feed.push(e); if (feed.length > 400) feed.shift();
+    for (const id of new Set([e.faction, e.a, e.b].filter((x) => x != null))) {
+      const l = byFac.get(id) || []; l.push(e); if (l.length > MAXF) l.shift(); byFac.set(id, l);
+    }
+  }
+
+  async function init() {
+    const [st, fd] = await Promise.all([fetch('/api/state').then((r) => r.json()), fetch('/api/feed').then((r) => r.json())]);
+    snap = st.snapshot; meta = st.meta; for (const c of st.chronicles) chron.set(c.id, c);
+    for (const e of fd.events) addEvent(e);
+    renderAll(); syncControls();
+    const es = new EventSource('/stream');
+    es.addEventListener('tick', (m) => {
+      const d = JSON.parse(m.data);
+      if (snap && d.snapshot.tick < snap.tick) { feed = []; byFac = new Map(); chron = new Map(); open.clear(); focus = null; refreshChron(); }
+      snap = d.snapshot; meta = d.meta;
+      for (const e of d.events) addEvent(e);
+      if (d.events.length) refreshChron().then(renderAll); else renderAll();
+      $('status').textContent = meta.paused ? 'paused' : 'live';
+    });
+    es.onerror = () => { $('status').textContent = 'reconnecting…'; };
+  }
+  let chronBusy = false;
+  async function refreshChron() {
+    if (chronBusy) return; chronBusy = true;
+    try { const r = await fetch('/api/chronicles').then((x) => x.json()); chron = new Map(r.chronicles.map((c) => [c.id, c])); } finally { chronBusy = false; }
+  }
+
+  function syncControls() {
+    const sv = $('saved'); if (sv) sv.textContent = meta.saveError ? 'save FAILED: ' + meta.saveError : meta.savedAt ? `saved ${new Date(meta.savedAt).toLocaleTimeString()}${meta.resumed ? ' · resumed' : ''}` : (meta.resumed ? 'resumed from save' : '');
+    $('pause').textContent = meta.paused ? 'Resume' : 'Pause';
+    if (document.activeElement !== $('speed')) { $('speed').value = meta.speed; $('speedv').textContent = Math.round(meta.speed); }
+  }
+
+  function renderAll() {
+    if (!snap) return;
+    syncControls();
+    $('s-tick').textContent = snap.tick;
+    $('s-fac').textContent = snap.factions.length;
+    $('s-pl').textContent = snap.factions.filter((f) => f.kind === 'player').length;
+    $('s-war').textContent = snap.wars.length;
+    $('s-city').textContent = snap.sites.filter((s) => s.tier === 4).length;
+    $('s-routes').textContent = (snap.routes || []).length; $('s-bounty').textContent = (snap.bounties || []).length;
+    $('s-online').textContent = snap.onlinePlayers ?? 0; $('s-act').textContent = snap.activity ?? 1;
+    renderMap();
+    if (tab === 'fac') renderFactions(); else if (tab === 'feed') renderFeed(); else if (tab === 'board') renderBoard(); else renderFallen();
+  }
+
+  function renderMap() {
+    const svg = $('map'); const fm = new Map(snap.factions.map((f) => [f.id, f])); const pos = new Map(snap.sites.map((s) => [s.id, s]));
+    const warKeys = new Set(snap.wars.map((w) => (w.a < w.b ? `${w.a}-${w.b}` : `${w.b}-${w.a}`)));
+    const parts = []; const seen = new Set();
+    for (const s of snap.sites) for (const n of s.neighbors) {
+      const k = s.id < n ? `${s.id}-${n}` : `${n}-${s.id}`; if (seen.has(k)) continue; seen.add(k);
+      const t = pos.get(n); const wr = s.owner != null && t.owner != null && s.owner !== t.owner && warKeys.has(s.owner < t.owner ? `${s.owner}-${t.owner}` : `${t.owner}-${s.owner}`);
+      parts.push(`<line x1="${s.x.toFixed(0)}" y1="${s.y.toFixed(0)}" x2="${t.x.toFixed(0)}" y2="${t.y.toFixed(0)}" stroke="${wr ? 'var(--war)' : 'var(--line)'}" stroke-width="${wr ? 3 : 1}"/>`);
+    }
+    for (const r of snap.routes || []) {
+      const pts = r.path.map((id) => pos.get(id)).filter(Boolean).map((p) => `${p.x.toFixed(0)},${p.y.toFixed(0)}`).join(' ');
+      parts.push(`<polyline points="${pts}" fill="none" stroke="var(--trade)" stroke-width="${r.guard ? 4 : 3}" stroke-dasharray="${r.guard ? '2 5' : '9 6'}" opacity=".85"><title>Caravan route ${esc((fm.get(r.a) || {}).name || r.a)} ↔ ${esc((fm.get(r.b) || {}).name || r.b)} · volume ${r.volume}${r.guard ? ' · guarded' : ''}${r.raided ? ' · raided ' + r.raided + '×' : ''}</title></polyline>`);
+    }
+    for (const s of snap.sites) {
+      const f = s.owner != null ? fm.get(s.owner) : null; const dim = focus != null && s.owner !== focus;
+      const r = 6 + s.tier * 3.5;
+      parts.push(`<circle data-f="${s.owner ?? ''}" cx="${s.x.toFixed(0)}" cy="${s.y.toFixed(0)}" r="${r}" fill="${f ? col(f.id) : '#555'}" opacity="${dim ? 0.25 : 1}" stroke="${f && f.kind === 'player' ? '#fff' : '#000'}" stroke-width="${f && f.kind === 'player' ? 2.5 : 1}"><title>${esc(s.name)} — ${TIERS[s.tier]}, pop ${s.pop}${f ? ' · ' + esc(f.name) : ' · unclaimed'}</title></circle>`);
+    }
+    for (const q of snap.squads) { const s = pos.get(q.site); parts.push(`<rect x="${(s.x - 3.5).toFixed(0)}" y="${(s.y - 3.5).toFixed(0)}" width="7" height="7" fill="#fff" opacity=".85"><title>Wandering band of ${q.size}</title></rect>`); }
+    for (const f of snap.factions) {
+      const own = snap.sites.filter((s) => s.owner === f.id); if (own.length < 3) continue;
+      const cx = own.reduce((a, s) => a + s.x, 0) / own.length, cy = own.reduce((a, s) => a + s.y, 0) / own.length;
+      parts.push(`<text x="${cx.toFixed(0)}" y="${cy.toFixed(0)}" fill="#fff" font-size="17" text-anchor="middle" stroke="#000" stroke-width="3" paint-order="stroke" pointer-events="none">${esc(f.name)}</text>`);
+    }
+    svg.innerHTML = parts.join('');
+  }
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  $('map').addEventListener('click', (e) => { const f = e.target.getAttribute && e.target.getAttribute('data-f'); focus = f ? (focus === Number(f) ? null : Number(f)) : null; if (focus != null) { open.add(focus); setTab('fac'); } renderAll(); });
+
+  const busy = () => /^(SELECT|INPUT)$/.test((document.activeElement || {}).tagName) && $('tab-fac').contains(document.activeElement);
+  function toast(t) { const e = $('toast'); e.textContent = t; e.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(() => { e.style.display = 'none'; }, 2600); }
+  async function loadCourt(id) { try { const r = await fetch('/api/faction/' + id); if (r.ok) { courts.set(id, await r.json()); if (tab === 'fac' && !busy()) renderFactions(); } else courts.delete(id); } catch (e) { /* offline */ } }
+  async function act(id, order) {
+    const r = await fetch('/api/faction/' + id + '/order', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(order) }).then((x) => x.json());
+    toast(r.ok ? (r.refused ? 'The order was ignored.' : 'Done.') : 'Refused: ' + r.reason); loadCourt(id);
+  }
+  setInterval(() => { for (const id of open) loadCourt(id); }, 3000);
+  function courtPanel(f) {
+    const c = courts.get(f.id); const box = el('div', 'courtbox');
+    if (!c) { box.append(el('div', 'sub', 'Loading the court…')); return box; }
+    box.append(el('h4', null, `${c.title} ${c.leader.split(' ').slice(-2).join(' ')} · justice ${c.justice} · tech ${c.tech} · ${c.members.length}/${c.memberCap} members`));
+    const bar = el('div', 'bar'), fill = el('i'); fill.style.width = c.justice + '%'; fill.style.background = c.justice < 35 ? 'var(--war)' : c.justice < 55 ? 'var(--conquest)' : 'var(--growth)'; bar.append(fill); box.append(bar);
+    box.append(el('div', 'sub', `crimes ${c.crime.committed} · caught ${c.crime.caught} · income ×${c.mods.income.toFixed(2)} · build −${Math.round(c.mods.buildDiscount * 100)}% · police ${c.mods.police.toFixed(1)}`));
+    box.append(el('h4', null, 'Laws (you may rewrite them)'));
+    const laws = el('div', 'laws');
+    for (const [o, p] of Object.entries(c.laws)) { const l = el('label', null, o), s = el('select'); for (const x of PUNISH) { const op = el('option', null, x === 'none' ? 'legal' : x); op.value = x; if (x === p) op.selected = true; s.append(op); } s.addEventListener('change', () => act(f.id, { type: 'set_law', offence: o, punishment: s.value })); l.append(s); laws.append(l); }
+    box.append(laws);
+    box.append(el('h4', null, 'Court'));
+    const t = el('table', 'mem'); const hr = el('tr'); for (const h of ['Name', 'Rank', 'Job', 'Loyal', 'Status', '']) hr.append(el('th', null, h)); t.append(hr);
+    for (const m of c.members) {
+      const r = el('tr'); r.append(el('td', null, m.name + (m.kind === 'player' ? ' ★' : '')), el('td', null, m.rank + (m.rank === 'governor' ? ' of ' + (m.siteName || '') : '')));
+      const jt = el('td'); if (m.rank === 'ruler') jt.textContent = '—'; else { const s = el('select'); for (const j of JOBLIST) { const op = el('option', null, j); op.value = j; if (j === m.job) op.selected = true; s.append(op); } s.addEventListener('change', () => act(f.id, { type: 'assign_job', member: m.id, job: s.value })); jt.append(s); }
+      r.append(jt, el('td', m.loyalty < 30 ? 'reb' : null, String(m.loyalty)));
+      const st = el('td', m.jail ? 'jail' : m.rebel ? 'reb' : null, m.jail ? `jailed (${m.jail.offence}) until ${m.jail.until}` : m.rebel ? 'plotting revolt' : m.order ? `${m.order.type} · ${m.order.remaining}d` : '');
+      r.append(st); const ac = el('td');
+      if (m.rank !== 'ruler') for (const [lbl, order] of [['fire', { type: 'fire' }], ['jail', { type: 'jail', days: 20, offence: 'detained' }], ['expel', { type: 'expel' }]]) { const b = el('button', 'mini', lbl); b.addEventListener('click', () => act(f.id, { ...order, member: m.id })); ac.append(b, document.createTextNode(' ')); }
+      r.append(ac); t.append(r);
+    }
+    box.append(t);
+    const rec = el('button', 'mini', '+ recruit'); rec.addEventListener('click', () => act(f.id, { type: 'recruit' })); box.append(rec);
+    return box;
+  }
+
+  function renderFactions() {
+    if (busy()) return;
+    const box = $('tab-fac'); const list = [...snap.factions].sort((a, b) => b.sites - a.sites || b.pop - a.pop);
+    $('count').textContent = `${list.length} alive`;
+    const frag = document.createDocumentFragment();
+    for (const f of list) {
+      const card = el('div', 'card'); if (focus === f.id) card.style.background = 'var(--panel2)';
+      const top = el('div', 'top'); const sw = el('span', 'sw'); sw.style.background = col(f.id); top.append(sw);
+      const mid = el('div'); mid.style.flex = '1';
+      const nm = el('div'); nm.append(el('span', 'name', f.name), document.createTextNode(' '), el('span', 'badge' + (f.kind === 'player' ? ' player' : ''), f.kind === 'player' ? (f.bot ? 'player·bot' : 'player') : f.archetype), document.createTextNode(' '), el('span', 'badge', f.rank), ...(f.kind === 'player' && !f.online ? [document.createTextNode(' '), el('span', 'badge', 'asleep · protected')] : []));
+      mid.append(nm, el('div', 'sub', `${f.leader} · ${f.members} members${f.jailed ? ' (' + f.jailed + ' jailed)' : ''} · ${f.sites} place${f.sites === 1 ? '' : 's'} · pop ${f.pop} · ${f.troops} troops · ${f.treasury} gold${f.intel ? ' · intel ' + f.intel + '%' : ''}`));
+      const bar = el('div', 'bar'); const fill = el('i'); fill.style.width = Math.max(0, Math.min(100, f.cohesion)) + '%'; fill.style.background = f.cohesion < 25 ? 'var(--war)' : f.cohesion < 50 ? 'var(--conquest)' : 'var(--growth)'; bar.append(fill); bar.title = `cohesion ${f.cohesion}`;
+      mid.append(bar);
+      const counts = {}; for (const e of byFac.get(f.id) || []) counts[e.category] = (counts[e.category] || 0) + 1;
+      const chips = el('div', 'chips'); for (const c of CATS) if (counts[c]) chips.append(el('span', `chip ${c}`, `${CATLABEL[c]} ${counts[c]}`));
+      mid.append(chips); top.append(mid);
+      top.addEventListener('click', () => { if (open.has(f.id)) open.delete(f.id); else { open.add(f.id); loadCourt(f.id); } renderFactions(); });
+      card.append(top);
+      if (open.has(f.id)) {
+        card.append(courtPanel(f));
+        const d = el('div', 'detail'); const evs = byFac.get(f.id) || [];
+        if (!evs.length) d.append(el('div', 'sub', 'No recorded actions yet.'));
+        for (const c of CATS.concat('other')) {
+          const items = evs.filter((e) => e.category === c).slice(-8).reverse(); if (!items.length) continue;
+          d.append(el('div', `cat ${c}`, CATLABEL[c]));
+          for (const e of items) { const row = el('div', 'ev'); row.append(el('time', null, `Day ${e.tick}`), document.createTextNode(e.text)); d.append(row); }
+        }
+        card.append(d);
+      }
+      frag.append(card);
+    }
+    box.replaceChildren(frag); if (!list.length) box.append(el('div', 'empty', 'No nations yet.'));
+  }
+
+  function renderFeed() {
+    const f = $('filters');
+    if (!f.childElementCount) for (const c of CATS.concat('other')) { const l = el('label', c); const cb = el('input'); cb.type = 'checkbox'; cb.checked = true; cb.addEventListener('change', () => { cb.checked ? enabled.add(c) : enabled.delete(c); renderFeed(); }); l.append(cb, document.createTextNode(CATLABEL[c])); f.append(l); }
+    const frag = document.createDocumentFragment(); let n = 0;
+    for (let i = feed.length - 1; i >= 0 && n < 150; i--) {
+      const e = feed[i]; if (!enabled.has(e.category)) continue; n++;
+      const row = el('div', 'feedline'); row.append(el('span', `tag ${e.category}`, CATLABEL[e.category] || e.category), el('span', null, `Day ${e.tick} — ${e.text}`)); frag.append(row);
+    }
+    $('feed').replaceChildren(frag); $('count').textContent = `${n} shown`;
+  }
+
+  function renderBoard() {
+    const box = $('tab-board'), fm = new Map(snap.factions.map((f) => [f.id, f])), frag = document.createDocumentFragment();
+    const nm = (id) => (fm.get(id) || {}).name || `#${id}`;
+    const bs = [...(snap.bounties || [])].sort((a, b) => b.amount - a.amount), rs = [...(snap.routes || [])].sort((a, b) => b.volume - a.volume);
+    $('count').textContent = `${bs.length} bounties · ${rs.length} routes`;
+    const h1 = el('div', 'cat bounty', 'Bounty board'); h1.style.padding = '8px 12px 0'; frag.append(h1);
+    if (!bs.length) frag.append(el('div', 'empty', 'No bounties posted.'));
+    for (const b of bs) { const t = fm.get(b.target), row = el('div', 'feedline'); row.append(el('span', 'tag bounty', `${b.amount} g`), el('span', null, `${t ? t.leader + ' of ' + t.name : '#' + b.target} — posted by ${nm(b.issuer)} · expires day ${b.expires}`)); frag.append(row); }
+    const h2 = el('div', 'cat trade', 'Caravan routes'); h2.style.padding = '8px 12px 0'; frag.append(h2);
+    if (!rs.length) frag.append(el('div', 'empty', 'No active routes.'));
+    for (const r of rs) { const row = el('div', 'feedline'); row.append(el('span', 'tag trade', `${r.volume} g`), el('span', null, `${nm(r.a)} ↔ ${nm(r.b)} · ${r.path.length - 1} days${r.guard ? ' · guarded' : ''}${r.raided ? ' · raided ' + r.raided + '×' : ''}`)); frag.append(row); }
+    box.replaceChildren(frag);
+  }
+
+  function renderFallen() {
+    const box = $('tab-fallen'); const dead = [...chron.values()].filter((c) => c.died != null).sort((a, b) => b.died - a.died).slice(0, 60);
+    $('count').textContent = `${dead.length} recent`;
+    const frag = document.createDocumentFragment();
+    for (const c of dead) { const card = el('div', 'card'); const nm = el('div'); nm.append(el('span', 'name', c.name), document.createTextNode(' '), el('span', 'badge', c.kind === 'player' ? 'player' : c.archetype)); card.append(nm, el('div', 'sub', `${c.leader} · Day ${c.born} to Day ${c.died} (${c.died - c.born} days) · ${c.cause}`)); frag.append(card); }
+    box.replaceChildren(frag); if (!dead.length) box.append(el('div', 'empty', 'No nation has fallen yet.'));
+  }
+
+  function setTab(t) { tab = t; for (const b of document.querySelectorAll('.tabs button')) b.classList.toggle('on', b.dataset.tab === t); for (const k of ['fac', 'feed', 'board', 'fallen']) $('tab-' + k).hidden = k !== t; renderAll(); }
+  for (const b of document.querySelectorAll('.tabs button')) b.addEventListener('click', () => setTab(b.dataset.tab));
+  const post = (body) => fetch('/api/control', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json()).then((m) => { meta = m; syncControls(); });
+  $('pause').addEventListener('click', () => post({ paused: !meta.paused }));
+  $('speed').addEventListener('input', (e) => { $('speedv').textContent = e.target.value; });
+  $('speed').addEventListener('change', (e) => post({ speed: Number(e.target.value) }));
+  $('save').addEventListener('click', () => fetch('/api/save', { method: 'POST' }).then((r) => r.json()).then((m) => { meta = m; syncControls(); }));
+  $('reset').addEventListener('click', () => post({ reset: { seed: Number($('seed').value), bots: Number($('bots').value) } }));
+  init().catch((e) => { $('status').textContent = 'failed to load: ' + e.message; });
+})();
+</script>
+</body>
+</html>

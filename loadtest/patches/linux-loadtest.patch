@@ -1,0 +1,177 @@
+diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Common/include/kmp/compression.h src/KenshiMP.Common/include/kmp/compression.h
+--- ../research/NerChyS_Kenshi_mp/KenshiMP.Common/include/kmp/compression.h	2026-11-15 02:39:26.962379049 -0500
++++ src/KenshiMP.Common/include/kmp/compression.h	2026-11-15 03:22:47.613835877 -0500
+@@ -1,4 +1,5 @@
+ #pragma once
++#include <cstring>
+ #include "types.h"
+ #include <cstdint>
+ #include <cmath>
+diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Common/include/kmp/constants.h src/KenshiMP.Common/include/kmp/constants.h
+--- ../research/NerChyS_Kenshi_mp/KenshiMP.Common/include/kmp/constants.h	2026-11-15 02:39:26.962532690 -0500
++++ src/KenshiMP.Common/include/kmp/constants.h	2026-11-15 05:26:12.437069718 -0500
+@@ -6,7 +6,10 @@
+ // Protocol
+ constexpr uint32_t KMP_PROTOCOL_VERSION = 1;
+ constexpr uint16_t KMP_DEFAULT_PORT     = 27800;
+-constexpr int      KMP_MAX_PLAYERS      = 16;
++#ifndef KMP_MAX_PLAYERS_VALUE
++#define KMP_MAX_PLAYERS_VALUE 16   // upstream default; the load-test build raises it with -DKMP_MAX_PLAYERS_VALUE=N
++#endif
++constexpr int      KMP_MAX_PLAYERS      = KMP_MAX_PLAYERS_VALUE;
+ constexpr int      KMP_MAX_NAME_LENGTH  = 31;
+ 
+ // Tick rates
+@@ -34,7 +37,10 @@
+ constexpr int   KMP_CHANNEL_UNRELIABLE_SEQ     = 2;
+ 
+ // Bandwidth limits (sized for 16 players × 20 Hz position updates)
+-constexpr uint32_t KMP_UPSTREAM_LIMIT   = 2 * 1024 * 1024; // 2 MB/s (server→client fan-out)
++#ifndef KMP_UPSTREAM_LIMIT_VALUE
++#define KMP_UPSTREAM_LIMIT_VALUE (2 * 1024 * 1024)  // upstream default; 0 = unlimited in ENet
++#endif
++constexpr uint32_t KMP_UPSTREAM_LIMIT   = KMP_UPSTREAM_LIMIT_VALUE; // 2 MB/s (server→client fan-out)
+ constexpr uint32_t KMP_DOWNSTREAM_LIMIT = 2 * 1024 * 1024; // 2 MB/s (client→server headroom)
+ 
+ // Timeouts
+diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Common/src/config.cpp src/KenshiMP.Common/src/config.cpp
+--- ../research/NerChyS_Kenshi_mp/KenshiMP.Common/src/config.cpp	2026-11-15 02:39:26.963207114 -0500
++++ src/KenshiMP.Common/src/config.cpp	2026-11-15 03:22:28.828826887 -0500
+@@ -2,7 +2,9 @@
+ #include "kmp/constants.h"
+ #include <nlohmann/json.hpp>
+ #include <fstream>
++#ifdef _WIN32
+ #include <shlobj.h>
++#endif
+ #include <algorithm>
+ 
+ namespace kmp {
+@@ -18,6 +20,7 @@
+ 
+ // ── ClientConfig ──
+ 
++#ifdef _WIN32
+ std::string ClientConfig::GetDefaultPath() {
+     char path[MAX_PATH];
+     if (SUCCEEDED(SHGetFolderPathA(nullptr, CSIDL_APPDATA, nullptr, 0, path))) {
+@@ -41,6 +44,12 @@
+     return "client.json";
+ }
+ 
++#else
++// Linux port: the game client is Windows-only; fall back to the working directory.
++std::string ClientConfig::GetDefaultPath() { return "client.json"; }
++std::string ClientConfig::GetInstancePath() { return "client.json"; }
++#endif
++
+ bool ClientConfig::Load(const std::string& path) {
+     std::ifstream file(path);
+     if (!file.is_open()) return false;
+diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp src/KenshiMP.Server/server.cpp
+--- ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp	2026-11-15 02:39:26.982829204 -0500
++++ src/KenshiMP.Server/server.cpp	2026-11-15 05:24:50.309186057 -0500
+@@ -62,6 +62,7 @@
+             spdlog::info("GameServer: UPnP mapped port {} successfully", config.port);
+         }
+     } else {
++#ifdef _WIN32
+         spdlog::info("GameServer: UPnP unavailable — adding Windows Firewall rule instead...");
+ 
+         std::string deleteCmd = "netsh advfirewall firewall delete rule name=\"KenshiMP Server\" >nul 2>&1";
+@@ -76,6 +77,9 @@
+             spdlog::warn("GameServer: Failed to add firewall rule (need admin?). "
+                          "Port {} may need manual forwarding.", config.port);
+         }
++#else
++        spdlog::info("GameServer: UPnP/firewall setup skipped on Linux (load-test build)");
++#endif
+     }
+ 
+     // ── Now start listening — port is mapped (or we tried our best) ──
+@@ -1041,6 +1045,37 @@
+ }
+ 
+ void GameServer::BroadcastPositions() {
++#ifdef KMP_CHUNK_POSITIONS
++    // EXPERIMENT: split each client's update into packets that fit one UDP datagram (44 x 28 B + 13 B header
++    // < 1400 B MTU), so ENet never has to fragment, and the 255-entities-per-packet cap disappears.
++    constexpr size_t kChunk = 44;
++    for (auto& [playerId, player] : m_players) {
++        std::vector<const ServerEntity*> nearby;
++        for (auto& [entityId, entity] : m_entities) {
++            if (entity.owner == playerId) continue;
++            nearby.push_back(&entity);
++        }
++        for (size_t off = 0; off < nearby.size(); off += kChunk) {
++            size_t n = std::min(kChunk, nearby.size() - off);
++            PacketWriter writer;
++            writer.WriteHeader(MessageType::S2C_PositionUpdate);
++            writer.WriteU32(0);
++            writer.WriteU8(static_cast<uint8_t>(n));
++            for (size_t i = 0; i < n; i++) {
++                const ServerEntity* entity = nearby[off + i];
++                CharacterPosition pos;
++                pos.entityId = entity->id; pos.generation = entity->generation;
++                pos.posX = entity->position.x; pos.posY = entity->position.y; pos.posZ = entity->position.z;
++                pos.compressedQuat = entity->rotation.Compress();
++                pos.animStateId = entity->animState; pos.moveSpeed = entity->moveSpeed; pos.flags = entity->flags;
++                writer.WriteRaw(&pos, sizeof(pos));
++            }
++            ENetPacket* pkt = enet_packet_create(writer.Data(), writer.Size(), 0);
++            if (pkt) enet_peer_send(player.peer, KMP_CHANNEL_UNRELIABLE_SEQ, pkt);
++        }
++    }
++    return;
++#endif
+     // Collect all entity positions and broadcast to relevant players
+     // (zone-based interest management)
+     for (auto& [playerId, player] : m_players) {
+@@ -1077,7 +1112,13 @@
+             writer.WriteRaw(&pos, sizeof(pos));
+         }
+ 
+-        ENetPacket* pkt = enet_packet_create(writer.Data(), writer.Size(), 0);
++        #ifdef KMP_UNRELIABLE_FRAGMENTS
++        // EXPERIMENT: flags 0 makes ENet send position packets larger than the MTU as RELIABLE fragments.
++        const uint32_t posFlags = ENET_PACKET_FLAG_UNRELIABLE_FRAGMENT;
++#else
++        const uint32_t posFlags = 0;
++#endif
++        ENetPacket* pkt = enet_packet_create(writer.Data(), writer.Size(), posFlags);
+         if (!pkt) {
+             spdlog::error("Failed to create packet ({} bytes)", writer.Size());
+             continue;
+@@ -1205,6 +1246,7 @@
+     entity.id = serverId;
+     entity.type = static_cast<EntityType>(type);
+     entity.owner = player.id;
++    entity.authority = AuthorityType::Player; // LOADTEST PATCH: upstream never sets this, so every client position update is rejected
+     entity.position = Vec3(px, py, pz);
+     entity.rotation = Quat::Decompress(compQuat);
+     entity.templateId = templateId;
+Only in src/KenshiMP.Server: upnp_stub.cpp
+diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/world_persistence.cpp src/KenshiMP.Server/world_persistence.cpp
+--- ../research/NerChyS_Kenshi_mp/KenshiMP.Server/world_persistence.cpp	2026-11-15 02:39:26.982829204 -0500
++++ src/KenshiMP.Server/world_persistence.cpp	2026-11-15 03:22:28.828232255 -0500
+@@ -6,10 +6,20 @@
+ #include <cmath>
+ #include <spdlog/spdlog.h>
+ 
++#ifdef _WIN32
+ #ifndef WIN32_LEAN_AND_MEAN
+ #define WIN32_LEAN_AND_MEAN
+ #endif
+ #include <windows.h>
++#else
++// Linux port: rename() replaces the destination atomically on POSIX filesystems.
++#include <cerrno>
++typedef unsigned long DWORD;
++#define MOVEFILE_REPLACE_EXISTING 0
++#define MOVEFILE_WRITE_THROUGH 0
++static inline bool MoveFileExA(const char* from, const char* to, int) { return std::rename(from, to) == 0; }
++static inline DWORD GetLastError() { return static_cast<DWORD>(errno); }
++#endif
+ 
+ namespace kmp {
+ 

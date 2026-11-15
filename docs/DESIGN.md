@@ -1,0 +1,353 @@
+# Kenshi Multiplayer: Faction Warfare Project: Design Doc
+
+Status: draft v0.1, 2026-11-15. Living document; add ideas at the bottom.
+
+## 1. Vision
+A persistent Kenshi multiplayer world where players form gangs that grow into factions, nations and
+empires. Strategic layer: interactive map, sieges, moving frontlines, diplomacy, trade routes,
+hierarchy, law, bounties. Players are generals commanding squads; faction leaders have RTS-style control.
+Community-hostable servers; we host one flagship server.
+
+## 2. Player-count reality
+| Tier | Players | Basis |
+|---|---|---|
+| Prototype | 8-16 | Existing projects (KenshiMP line) claim up to 16 |
+| Target | 24-32 | Needs interest management, squad caps, server-side NPC sim |
+| Stretch | 50+ | Needs region sharding or major engine-side work |
+| Strategic layer | 100+ | Map/diplomacy/economy are lightweight and engine-independent |
+
+One mod claims 200 players (Nexus 2183, early access). UNVERIFIED. Research task R1.
+Hosting: the shared staging host (12 GB / 10 cores, Linux, no sudo) fits the strategic server only.
+The game server side likely needs Windows hardware of our own.
+
+## 3. Architecture
+```
+  [Kenshi client + plugin (C++ DLL)]  <--ENet/UDP-->  [Game sync server]
+              |                                              |
+              +----------- game bridge protocol -------------+
+                                    |
+                         [Strategic server]  <-- REST/WebSocket --> [Web map + diplomacy UI]
+                                    |
+                                 Postgres
+```
+- **Game plugin:** DLL loaded through RE_Kenshi, using KenshiLib to hook the engine. In-game UI via MyGUI.
+- **Game sync server:** entity/position sync, interest management. Candidate: reuse KenshiMP.Server.
+- **Strategic server (Mod 1, ours):** authoritative world-state: factions, territory graph, treaties,
+  wars, frontline simulation, economy, trade routes, law, bounties. Independent of the engine,
+  testable with a bot swarm before any game integration.
+- **One protocol** between game and strategic server so later mods are modules, not forks.
+
+### Host constraints (this machine)
+Own Postgres `gabriel_dev`; ports 4000-4099 only; own pm2 only; no Docker/Redis.
+
+## 4. Existing projects (cloned under ../research/, read-only)
+| Dir | License | Last commit | Notes |
+|---|---|---|---|
+| The404Studios_Kenshi-Online | MIT | 2026-06-04 | Origin of the KenshiMP codebase. 16 players, alpha. |
+| NerChyS_Kenshi_mp | MIT | 2026-10-26 | Fork, fixed for Kenshi 1.0.68, installer. Newest. |
+| zeroit789_kenshi-coop | MIT | 2026-09-23 | Fork/continuation, CREDITS.md. |
+| nhoral_KenshiCoop | AGPL-3.0 | 2026-08-10 | Different codebase (RE_Kenshi plugin, Steam P2P tunnel). Copyleft. |
+| BFrizzleFoShizzle_RE_Kenshi | GPL-3.0 | 2026-09-05 | Plugin loader/hook framework. |
+| BFrizzleFoShizzle_KenshiLib | GPL-3.0 | 2026-09-05 | Engine headers/reversing. |
+
+Common modules in the KenshiMP line: Common, Core, Injector, Server, MasterServer, Scanner, tests.
+
+### Licensing implications
+- MIT code (KenshiMP line) can be reused with attribution and the license notice kept.
+- GPL-3.0 / AGPL-3.0 code (RE_Kenshi, KenshiLib, nhoral/KenshiCoop): anything derived or linked must
+  be released under the same terms. Decide early whether our game plugin is open source.
+  Prefer to keep the strategic server as a separate process under our own license.
+- Verify each LICENSE yourself before copying any code.
+
+## 5. Mod 1: Strategic layer
+1. **World model:** towns as graph nodes; cells with terrain; factions; treaties; wars.
+2. **Frontline simulation (tick-based):** per-cell influence per faction from troop presence, supply,
+   garrison, morale, towns captured. Frontline = boundary where controller changes. Territory flips at threshold.
+3. **Interactive map + diplomacy tab:** web UI, live WebSocket updates; later an in-game overlay.
+4. **Hierarchy and permissions:** Emperor -> officers -> members. Orders, firing, expulsion, jailing,
+   police, special laws. All server-enforced.
+5. **Faction archetypes:** Warmonger (military bonuses, economic penalties) vs Economic/Builder.
+6. **Trade routes:** set in diplomacy tab; caravans with guards and merchant managers; reserve
+   containers viewable by the owning nation; live and deferred trade offers; text/voice chat.
+7. **Bounties and bounty hunters.**
+8. **Gang -> nation progression:** camps -> outposts -> colonies -> nations/kingdoms by size.
+9. **Offline players:** sent to a bed, dormant; activatable only by authorized members.
+
+## 6. Sun Tzu-inspired mechanics
+- Logistics: supply depots and lines; cutting supply causes attrition (main driver of frontline movement).
+- Terrain: six terrain types as cell modifiers (accessible, entangling, temporizing, narrow, precipitous, distant).
+- Five factors (Way, Heaven, Earth, General, Method) -> visible war-readiness score.
+- Sieges are costly: escalating upkeep for attackers; favors speed and preparation.
+- Intelligence: fog of war, scouts, spies (five types), feints and false troop reports.
+- Morale and momentum (shi); rout cascades; war exhaustion forcing peace.
+- Diplomacy: casus belli, war score, negotiated peace, vassals and tribute, breakable alliances.
+- Internal stability: legitimacy, corruption, unrest.
+
+## 7. Risks
+- Engine limits (single-threaded sim, entity count) cap in-game players regardless of design.
+- Griefing: new-player protection, offline raid shield, anti-harassment rules for jail/bounty.
+- Economy sinks and inflation.
+- Admin tooling: moderation, logs, rollbacks.
+- Licensing (see section 4).
+
+## 8. Research tasks
+- R1: Verify the 200-player Nexus mod: sync design, source availability, real-world testing.
+- R2: Read KenshiMP.Server and Core: what is authoritative, tick rate, per-entity sync cost.
+- R3: Check Kenshi version compatibility (1.0.68) and the plugin load path (injector vs RE_Kenshi).
+- R4: Decide fork-vs-own for the game bridge.
+- R5: Decide license for our code.
+
+## 9. Roadmap
+1. Strategic server skeleton + world model + tick loop + API.
+2. Web map and diplomacy UI.
+3. Bot swarm simulating 100 players.
+4. Game bridge prototype (8-16 players).
+5. Law, bounties, trade routes, offline-player system.
+6. Scale to target tier.
+
+## 10. Living world: NPC wars (spiritual successor to "Dynamic Wasteland")
+Goal: NPC factions wage war on each other and change the map even when few players are online,
+and player factions appear on the same territory map as full participants.
+
+Note: the original mod could not be found by search (2026-11-15); the spec below comes from the
+project owner's description, not from the original. If the owner names the exact mod page, review
+it for features worth matching.
+
+- **One faction model for NPCs and players.** NPC factions are AI-controlled instances of the same
+  Faction type as player factions; the frontline simulation (section 5.2) treats them identically.
+- **NPC strategy AI** per faction (archetype: warmonger / builder / opportunist): picks targets,
+  raises troops, declares war, makes peace, forms and breaks alliances. Runs on the strategic server.
+- **Dynamic world events:** raids, sieges, civil wars and succession, leader death causing power
+  vacuums, refugee waves, plague. Hooks for in-game events later via the game bridge.
+- **Players on the map:** player factions' territory, frontlines and wars are drawn alongside NPC
+  ones; players can ally with, fight, or be dragged into NPC wars, and take NPC towns.
+- **Population scaling:** NPC AI aggression and activity scale with how few players are online so
+  the world stays alive but doesn't overrun empty servers; tunable per server.
+- **Persistence and fairness:** NPC wars continue while players are offline, with an offline-base
+  shield so a player faction is never wiped out while nobody is playing (cap on losses per day).
+- **Observability:** a world log/feed ("X besieged Y", "Z fell") on the web map for spectators and
+  Discord/chat integration.
+- Related existing mods to review for ideas (not copy): Living World, Reactive World,
+  Kenshi Kaizo, Universal Wasteland Expansion (search results, unverified).
+
+### 10.1 Rise and fall of nations (implemented: ../strategic-server, `npm run sim`, `npm test`)
+Deterministic, seeded simulation on a graph of sites (120 by default). One tick = one in-game day.
+- **Homeless bands -> nations.** Wandering squads with no base move toward fertile free land, found a
+  camp when large enough, grow (logistic population), and an automatic build algorithm picks
+  buildings by need (farm/housing when crowded, walls/barracks when threatened, temples when
+  unstable, mines/markets for income). Tiers: camp -> outpost -> village -> town -> city.
+  Nations colonise free neighbouring land. Rank label by size: gang, band, kingdom, realm, empire.
+- **Cohesion drives decline.** Each nation has cohesion 0-100. It falls with overextension (many
+  sites), distance from the capital, war exhaustion, bankruptcy and lost capitals; it rises with
+  temples and builder archetype. Random succession crises hit large states.
+- **Secession (cohesion < 25):** a distant region breaks away as a new nation with a share of the
+  treasury; it starts in a civil war with its parent (45%), allied with it (20%) or neutral.
+- **Collapse (cohesion < 8):** the nation shatters into 2-4 successor states ("Rome splits"), which
+  pairwise go to war, ally or stay neutral. One successor keeps the parent's identity.
+- **Extinction:** nations with no land die; survivors become wandering bands, restarting the cycle.
+  Disasters (plague, famine, drought) and razing free land so new bands can settle.
+- **Diplomacy:** archetypes (warmonger, builder, opportunist) decide war, peace, alliances and
+  betrayal. Allies are called into wars. Supply lines (distance to the capital, cut-off provinces
+  fight at 35%) and momentum affect combat.
+- **Players** are the same Faction type with `ai:false`, so they appear on the same map, can declare
+  war and be fought, and are never split by the AI rules.
+- **Measured, 4 seeds x 3000 ticks:** ~20 secessions, 2-7 collapses, 80-120 nations founded and an
+  equal number destroyed per run; largest state reached 12-19 sites. Numbers are untuned first-pass.
+- **Known limits:** all constants are placeholders; no fog of war, spies or terrain movement costs
+  yet; NPC aggression does not yet scale with online player count; `npm run sim -- --svg=250`
+  writes map frames to `out/` (renderer not yet visually reviewed).
+
+### 10.2 Live dashboard ("Wasteland Chronicle")
+`strategic-server/src/server.js`, port 4040, bound to 127.0.0.1 only (controls, no auth; rejects
+non-local Host/Origin headers). Under pm2 as `wasteland-chronicle`.
+- Live map (SSE stream), a card per nation with its actions grouped by category
+  (war, conquest, diplomacy, growth, upheaval, disaster), a filterable global feed, and a list of
+  fallen nations with how and when they died. Click a place on the map to focus that nation.
+- Every nation, leader and place gets a generated lore-style name (`src/names.js`): warbands,
+  builder compacts and trading syndicates by archetype, "Crew/Wanderers" for founding bands,
+  "Free X" for secessionists, "Western X"/"X Remnant" for successor states; place names from terrain.
+- Bot players: scripted player-type factions (`bots=N`), respawned when destroyed, to exercise the
+  player code path. They stand in for the 100-player swarm of the roadmap at the strategic layer only;
+  they do not connect to the Kenshi game server.
+
+### 10.3 Trade, bounties, espionage, offline protection (implemented, 20 tests)
+All in `strategic-server/src/sim.js`; players and AI use the same functions (`establishRoute`,
+`guardRoute`, `placeBounty`, `recruitSpy`, `setPlayerOnline`, `estPower`).
+- **Caravan routes:** two nations that are not at war and are linked by a path of at most 10 days
+  open a route (30 gold, max 3 each). Both earn gold from capital population and markets, and gain a
+  little cohesion. War cuts a route at once. Enemies holding ground on the road raid it (4%/day per
+  hostile place, 0.8% for bandits in unclaimed land); guards cut raid chance by 70% and cost upkeep;
+  three raids on an unguarded route cut it. Builders and opportunists open routes readily.
+- **Bounties:** any nation can post a bounty (min 20 gold, held in escrow) on a rival's leader. Wandering
+  bands act as hunters: the chance rises with the reward and the number of bands and falls with the
+  capital's garrison. A successful hunt replaces the leader (NPC nations lose 12 cohesion; players
+  respawn at their bed), and the paid band recruits more members. Unclaimed bounties expire after
+  300 days with a 50% refund; a destroyed target refunds 70%.
+- **Espionage / fog of war:** each nation builds spy networks per neighbour (25 gold, +25%, decays
+  slowly). With no spies the AI misjudges an enemy's strength by up to +/-50%; with a full network it
+  sees exactly. Each recruit has a 10% chance of being caught, which costs gold and makes the target
+  resent the spymaster (a grudge raises its war incentive).
+- **Offline protection:** a player faction that is asleep takes 35% damage, its capital cannot be
+  captured, it can lose at most 2 places per absence, and the AI is less eager to attack it. Bot players
+  go to bed and return on their own; humans call `setPlayerOnline`.
+- **Activity scaling:** NPC war-declaration frequency is multiplied by `clamp(1.3 - 0.04 x onlinePlayers,
+  0.6, 1.3)`: a quiet server gets busier NPCs, a crowded one calmer NPCs. Tunable constants, not
+  validated against real play.
+- **Dashboard:** new categories (trade, bounties, intrigue, presence), dashed caravan routes on the map,
+  a Board tab with live bounties and routes, asleep/protected and intel badges.
+- **Not yet:** the original "guard troops and merchant managers" per route are abstracted into a single
+  guard flag; no spy sabotage or deception; routes ignore terrain.
+
+### 10.4 Faction hierarchy and law (implemented: `strategic-server/src/hierarchy.js`, 21 tests)
+- **Ranks:** recruit < member < officer < governor / marshal / steward < ruler. Every nation has named members
+  (up to 3 + 2 x places, max 40), exactly one ruler, and a title that grows with size and temperament
+  (Warchief -> Warlord-Emperor for warmongers, Foreman -> Emperor for builders, Boss -> Autarch for traders).
+  Recruits arrive over time and from absorbed wandering bands; humans join as `kind: 'player'` members.
+- **Jobs:** gatherer (+income), builder and engineer (cheaper building), researcher and scientist (research
+  -> tech levels, +income and +defence), soldier (faster recruitment), guard (caravan escort), merchant
+  (+trade income), police (detect crime). Jailed members contribute nothing.
+- **Orders** (`issueOrder`, also `POST /api/faction/:id/order`): assign_job, fire, expel, jail, release,
+  promote, demote, set_law, recruit, build (any building incl. forts, over slot limits), reinforce
+  (march troops between own places). Permission matrix: only the ruler writes law and expels; a steward
+  commands anyone below and may promote up to officer; a marshal commands soldiers/guards/police and moves
+  troops; a governor commands only their own province; nobody targets the ruler or acts on equals.
+  Build and march orders take days and are carried out by members themselves; low-loyalty members refuse
+  (about 40% at loyalty 0, never at 100). AI rulers do all of this on their own every 10 days.
+- **Law:** seven offences (trespass, theft, smuggling, assault, desertion, corruption, sedition), each
+  punished by nothing (legal), fine, jail or banishment. Defaults differ by temperament (traders tolerate
+  smuggling and graft; warmongers jail and banish). Members commit crimes at a rate driven by temper, loyalty,
+  idleness and low justice; police raise detection (15% to 85%). Seniority earns leniency. Banished members may
+  defect to a neighbour and hand it intelligence about their old nation.
+- **Justice (0-100)** rises when punishment fits the crime and falls with unpunished crime, over-harsh
+  sentences and lax ones. It shifts member loyalty and feeds cohesion (so lawlessness feeds collapse).
+  Rulers tighten a law when an offence keeps going unpunished and soften harsh minor laws when calm.
+- **Links to the rise-and-fall systems:** a disloyal governor in a fraying nation can raise a revolt early,
+  lead his province out and become the new nation's ruler; successor states and secessions split the
+  court by geography; a hunted ruler is succeeded by the strongest officer; a sacked capital can kill the
+  ruler; captured places cost members' lives or send them fleeing.
+- **Dashboard:** open any nation to see its court (laws with dropdowns, members with job selectors and
+  Fire / Jail / Expel buttons, justice bar, crime stats, income/build/police modifiers) and act as its ruler.
+  Verified by driving the real page in jsdom (`out/domtest/smoke.mjs`), not in a real browser.
+- **Known gaps:** no dedicated military rank structure below marshal (squads are abstract garrisons),
+  no trials by human judges, no pardons or appeals, laws are per offence not per class, crime rates and
+  job effects are untuned first guesses, and orders are per-member rather than squad-wide.
+
+### 10.5 Persistence, diplomacy and armies (implemented)
+- **Save and resume** (`src/persist.js`, `data/world.json`): the whole world, including the random
+  generator's internal state, is saved every 30 s, on shutdown and on demand (`POST /api/save`), and resumed
+  on start. A world saved and restored nine times in a row follows exactly the same course as one that never
+  stopped (tested). Writes are atomic (temp file + rename). An unreadable save is moved aside as
+  `world.json.corrupt-<time>` and a fresh world starts. `FRESH=1` ignores any save.
+- **War score, peace terms and vassals:** each war scores captures (2 per place, 4 for a capital).
+  At peace a clear winner (score gap >= 2) takes tribute (20% of the loser's gold, max 400), and a crushing
+  one (gap >= 5) may make the loser a vassal for 200 days (60% chance). A vassal pays its lord a daily
+  tribute, resents it, fights in its lord's wars (70% answer the call to arms), cannot be attacked by or
+  attack its lord except in a war of liberation, and revolts when the lord's cohesion is below 30 while its
+  own is above 50. Civil wars and human players are never forced into terms. Wars have a reason (conquest,
+  revenge, liberation, oath, defence); a war of pure conquest costs the aggressor 2 cohesion.
+- **Armies** (`src/armies.js`): raised from a garrison (2 gold per soldier, limit 1 + places/3), led by a
+  member of the court (marshal first), they march place to place. Marching time depends on distance,
+  terrain (plains 1x .. mountains 2.2x) and season (winter 1.5x, spring 1.1x). An army needs supply: it
+  refills on friendly land and drains abroad; with none it suffers attrition (worse in winter) and loses
+  morale. A besieged place is attacked with morale, general skill and supply behind it; walls and forts
+  multiply the defence and cost the besieger men every day, and a long siege wears morale down. Armies of
+  warring nations meeting at a place fight a field battle. A broken army (morale < 15) flees home, loses
+  30%, and its general is lost 25% of the time. Capturing a place leaves part of the army as its garrison.
+  AI rulers raise armies when at war, pick the weakest target they judge they can beat 1.7:1 (their estimate
+  is blurred unless they have spies there), and disband idle armies. Humans use the same orders
+  (`raise_army`, `march_army`, `retreat_army`, `disband_army`; ruler or marshal only).
+- **Known gaps:** armies cannot split or merge, there are no cavalry/siege-engine unit types, no
+  ambushes or feints, no naval or caravan-escort roles, and combat constants are first guesses.
+
+## 11. Findings from reading KenshiMP.Server (R2; NerChyS_Kenshi_mp, MIT)
+Read-only review of source; nothing built or run. Line refs are to `KenshiMP.Server/server.cpp`.
+- **Protocol:** ENet, 3 channels (reliable ordered / reliable unordered / unreliable sequenced),
+  little-endian packed binary with an 8-byte header. Default port 27800, 20 Hz tick.
+- **Hard caps:** `KMP_MAX_PLAYERS = 16`; player entity IDs 1-255; NPC IDs 256-8191;
+  2048 synced entities per client; 2 MB/s host bandwidth limit (`constants.h`).
+- **No interest management in practice:** `BroadcastPositions()` (line ~1043) sends every entity not
+  owned by the receiver to every player every tick. The zone code exists (`zone_manager.cpp`, 3x3
+  grid of 750 m zones) but is disabled there ("zone filtering disabled for small player counts").
+- **Silent truncation bug:** each position packet is capped at 255 entities (`min(nearby.size(), 255)`)
+  and the order comes from `unordered_map` iteration, so beyond 255 entities which ones a client sees
+  is arbitrary. This alone breaks anything near 100 players or large squads.
+- **Cost model:** per tick work is O(players x entities); each position record is 28 bytes.
+  Illustrative estimate (not measured): 5 entities per player -> 16 players ~ 42 KB/s per client;
+  32 players ~ 87 KB/s per client (2.8 MB/s total server upload, over the 2 MB/s limit);
+  100 players hits the 255 cap at ~143 KB/s per client (14 MB/s total).
+- **Authority:** clients are authoritative for their own entities' positions. The server validates
+  ownership (`authority_validator.cpp`), rejects NaN/out-of-range coordinates, and applies distance
+  checks to attacks; I did not see speed/teleport validation in `HandlePositionUpdate`.
+  The first connected player is the "host"; NPC world simulation appears to live on that client
+  (inferred from host assignment, not confirmed).
+- **Server is single-threaded** behind one recursive mutex; fine at this scale.
+- **Platform:** CMake forces WIN32 definitions and links ws2_32/winmm; `main.cpp` includes
+  `Windows.h`; `upnp.cpp` and `string_convert.h` are Windows-specific. It does not build on this
+  Linux host as is. `KenshiMP.TestClient` is a ready-made single bot (walks in a circle) that depends
+  only on ENet and the kmp headers (plus a few `_WIN32` blocks).
+- **Implication:** 24-32 players is plausible after enabling zone filtering and removing the 255 cap;
+  100 players in-world needs real interest management, delta compression and likely region sharding.
+  Next: a Linux build of the server plus a multi-bot swarm for load testing (not started).
+
+### 11.1 Linux build and measured load test (done 2026-11-15; `../loadtest/`)
+A patched copy of the upstream server and a new bot swarm build and run on this Linux host with
+`make` (no cmake). Upstream sources in `research/` are untouched; vendored ENet/spdlog/json are at the
+commits upstream pins. All source changes are in `loadtest/patches/linux-loadtest.patch`:
+Linux shims (UPnP stub, no `netsh`, `rename()` for atomic save, `<cstring>`), a `-DKMP_MAX_PLAYERS_VALUE`
+build flag (default 16 upstream), and one behavioural fix (below).
+- **Confirmed bug: no client can move.** The server never sets `authority = Player` on client-spawned
+  entities, so `ServerAuthorityValidator` rejects every position update (71 rejections in 4 s from the
+  stock test client). Our copy sets it in `HandleEntitySpawnReq`; the results below are for that
+  patched server. Worth checking against upstream's current head before relying on this finding.
+- **Confirmed: 16-player cap is hard-coded.** `ServerConfig::Load` clamps `maxPlayers` to
+  `KMP_MAX_PLAYERS` (16), so `server.json` cannot raise it.
+- **Confirmed: 255-entity truncation.** Wire format check: `S2C_EntitySpawn` has no `generation` field
+  although `MsgEntitySpawn` in `messages.h` lists one (header is stale; test client matches the wire).
+- **Saved worlds persist stale entities.** The server reloads `world.kmpsave` on start; orphans are only
+  purged after 30 s. This silently inflated my first scale numbers (95 vs 45 records/packet) until I
+  cleared the save between runs. Always do that when benchmarking.
+
+Results (localhost, 20 Hz, 12-14 s each, world cleared per run; swarm is single-threaded; host shared):
+| bots | squad | records/packet | records/s received | all clients KB/s | server CPU | server RAM |
+|---|---|---|---|---|---|---|
+| 16 | 3 | 45 (exact) | 14,391 | 399 | 3% | 4 MB |
+| 32 | 3 | 93 (exact) | 58,732 | 1,619 | 5% | 5 MB |
+| 64 | 3 | 189 (exact) | 241,803 | 6,649 | 14% | 6 MB |
+| 64 | 5 | **255 (capped; 319 needed)** | 317,722 | 8,733 | 18% | 8 MB |
+| 104 | 2 | 206 | 359,914 | 9,897 | 23% | 25 MB |
+| 104 | 3 | **255 (capped; 309 needed)** | 435,146 | 11,960 | 25% | 45 MB |
+Reading: server CPU and memory are not the bottleneck at ~100 bots on localhost; **data volume is**:
+every client is sent every entity every tick, so total send grows with bots^2 x squad size
+(~12 MB/s at 104 bots, which no home uplink carries), and the 255-record cap starts hiding entities at
+~85 bots x 3 or 51 bots x 5. Average client-measured RTT rose from ~12 ms (16 bots) to ~25-50 ms
+(64-104 bots); part of that may be the swarm itself, not the server. At 104 bots, 3 dropped
+during a 14 s run (104 -> 101) with no rejections; cause not yet determined.
+Caveats: this measures only the network/sync server. The real cost at 100 players is Kenshi clients
+simulating and rendering hundreds of remote entities, which this test does not touch.
+How to reproduce: `cd loadtest && make && pm2 start bin/kenshimp-server --name kmp-loadtest-server
+--interpreter none --cwd run/server -- server.json && tools/scale-test.sh "16:3 64:3 100:3" 12`.
+Swarm refuses non-local hosts by design.
+
+Follow-up experiments on the 104-bot test (35 s runs; server variants built with `make FRAG=1` or
+`CHUNK=1`; the default build is unchanged upstream behaviour):
+- **Why bots drop at ~100:** upstream sends each client's position update with flags `0`. Any packet over
+  one datagram (~40+ records) is then sent by ENet as *reliable* fragments. With ~100 peers at 20 Hz the
+  reliable backlog grows (RTT ~40 ms) until peers hit the 10-15 s timeout set by `enet_peer_timeout`.
+  Baseline: 8-14 drops per 30-35 s. 64 bots at similar traffic: 0 drops. 104 bots with only 1 entity
+  each (similar total traffic): still 9 drops, so it depends on peer count with oversized packets, not on bytes.
+- **My swarm is not the cause:** its loop gap stayed at 8-13 ms.
+- **`UNRELIABLE_FRAGMENT` flag:** 0 drops, RTT 10 ms, but only ~85k of ~435k records/s arrive (~80% loss).
+- **Chunking to <=44 records per packet** (fits one datagram, removes the 255 cap): 0 drops, RTT 11 ms,
+  max 44 records/packet, but only ~80k records/s arrive, and client throughput sits at 2.26 MB/s, almost
+  exactly the server's `KMP_UPSTREAM_LIMIT` of 2 MB/s. So once packets are truly unreliable, ENet's
+  bandwidth cap throttles delivery to the configured limit.
+- **Interpretation:** the upstream design cannot deliver full updates to ~100 players: either it escapes
+  the bandwidth cap by sending reliably and collapses around 100 peers, or it respects the cap and delivers
+  ~20% of updates. The fix has to reduce data (interest management by zone, delta/quantized updates, lower
+  rate for distant entities), not just change packet flags.
+- **Not tested:** chunking with the bandwidth cap lifted. I started that experiment and stopped; the
+  `UP` build option for it is not in the Makefile. `patches/linux-loadtest.patch` is current for the
+  changes that are in the tree.
+
+## 12. Idea log (append below)
+-

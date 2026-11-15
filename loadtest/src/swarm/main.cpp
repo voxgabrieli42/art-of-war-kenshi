@@ -1,0 +1,295 @@
+// KenshiMP bot swarm: many fake players on one ENet host, grouped into named factions.
+// Speaks the same protocol as the game client (handshake, entity spawn, position updates, chat)
+// and prints one JSON object per line on stdout: per-second metrics, per-faction roll-ups and actions.
+//
+// Usage: kenshimp-swarm --roster roster.json [--host 127.0.0.1] [--port 4050] [--duration 60]
+//                       [--ramp 10] [--squad 0] [--churn 0.0] [--seed 1]
+#include <kmp/protocol.h>
+#include <kmp/messages.h>
+#include <kmp/constants.h>
+#include <kmp/types.h>
+#include <enet/enet.h>
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <random>
+#include <string>
+#include <vector>
+
+using namespace kmp;
+using json = nlohmann::json;
+using Clock = std::chrono::steady_clock;
+
+static volatile std::sig_atomic_t g_stop = 0;
+static void OnSignal(int) { g_stop = 1; }
+
+enum class State { Idle, Connecting, Handshaking, Joined, Dead };
+
+struct Bot {
+    int index = 0;
+    int faction = 0;
+    std::string name;
+    int wantEntities = 1;
+    std::vector<std::string> chat;
+
+    ENetPeer* peer = nullptr;
+    State state = State::Idle;
+    PlayerID playerId = 0;
+    std::vector<EntityID> entities;
+    std::vector<float> ox, oz;          // per-entity offset from the bot's position
+    int spawnsRequested = 0;
+    float x = 0, y = 1600, z = 0, heading = 0;
+    float homeX = 0, homeZ = 0;
+    Clock::time_point nextChat, nextReconnect, connectedAt;
+    bool wantsReconnect = false;
+};
+
+struct FactionAgg { int id = 0; std::string name; int bots = 0, joined = 0; long entities = 0; long rxBytes = 0; long chats = 0; };
+
+static std::mt19937 rng;
+static float Rand(float lo, float hi) { return std::uniform_real_distribution<float>(lo, hi)(rng); }
+
+static void Emit(const json& j) { std::printf("%s\n", j.dump().c_str()); std::fflush(stdout); }
+
+static void SendReliable(ENetPeer* p, const PacketWriter& w, long& txPackets, long& txBytes) {
+    ENetPacket* pkt = enet_packet_create(w.Data(), w.Size(), ENET_PACKET_FLAG_RELIABLE);
+    if (pkt && enet_peer_send(p, KMP_CHANNEL_RELIABLE_ORDERED, pkt) == 0) { txPackets++; txBytes += (long)w.Size(); }
+}
+
+int main(int argc, char** argv) {
+    std::string host = "127.0.0.1", rosterPath;
+    int port = 4050, duration = 60, squadOverride = 0;
+    float ramp = 10.f, churn = 0.f;
+    unsigned seed = 1;
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        auto next = [&]() -> const char* { return (i + 1 < argc) ? argv[++i] : ""; };
+        if (a == "--host") host = next();
+        else if (a == "--port") port = std::atoi(next());
+        else if (a == "--roster") rosterPath = next();
+        else if (a == "--duration") duration = std::atoi(next());
+        else if (a == "--ramp") ramp = (float)std::atof(next());
+        else if (a == "--squad") squadOverride = std::atoi(next());
+        else if (a == "--churn") churn = (float)std::atof(next());
+        else if (a == "--seed") seed = (unsigned)std::atoi(next());
+    }
+    // Safety: this tool is for load-testing our own server only.
+    if (host != "127.0.0.1" && host != "localhost") {
+        std::fprintf(stderr, "refusing to run against non-local host '%s'\n", host.c_str());
+        return 2;
+    }
+    if (rosterPath.empty()) { std::fprintf(stderr, "--roster is required\n"); return 2; }
+    rng.seed(seed);
+
+    json roster;
+    { std::ifstream f(rosterPath); if (!f) { std::fprintf(stderr, "cannot open roster\n"); return 2; } f >> roster; }
+
+    std::vector<Bot> bots;
+    std::map<int, FactionAgg> factions;
+    for (auto& fj : roster["factions"]) {
+        int fid = fj["id"].get<int>();
+        FactionAgg& fa = factions[fid];
+        fa.id = fid; fa.name = fj["name"].get<std::string>();
+        std::vector<std::string> chat;
+        if (fj.contains("chat")) for (auto& c : fj["chat"]) chat.push_back(c.get<std::string>());
+        int fi = (int)factions.size() - 1;
+        for (auto& mj : fj["members"]) {
+            Bot b; b.index = (int)bots.size(); b.faction = fid;
+            b.name = mj["name"].get<std::string>().substr(0, KMP_MAX_NAME_LENGTH);
+            b.wantEntities = squadOverride > 0 ? squadOverride : std::max(1, mj.value("entities", 1));
+            b.chat = chat;
+            // Each faction holds its own patch of the map (zones are 750 m wide).
+            b.homeX = -51200.f + 900.f * (fi % 5) + Rand(-120, 120);
+            b.homeZ = 2700.f + 900.f * (fi / 5) + Rand(-120, 120);
+            b.x = b.homeX; b.z = b.homeZ; b.heading = Rand(0, 6.28f);
+            bots.push_back(std::move(b));
+            fa.bots++;
+        }
+    }
+    if (bots.empty()) { std::fprintf(stderr, "roster has no bots\n"); return 2; }
+
+    if (enet_initialize() != 0) return 1;
+    ENetHost* client = enet_host_create(nullptr, bots.size(), KMP_CHANNEL_COUNT, 0, 0);
+    if (!client) { std::fprintf(stderr, "enet host create failed\n"); return 1; }
+    ENetAddress addr; enet_address_set_host(&addr, host.c_str()); addr.port = (uint16_t)port;
+    std::signal(SIGINT, OnSignal); std::signal(SIGTERM, OnSignal);
+
+    Emit({{"type", "start"}, {"bots", bots.size()}, {"factions", factions.size()}, {"host", host}, {"port", port}, {"duration", duration}});
+
+    long rxPackets = 0, rxBytes = 0, txPackets = 0, txBytes = 0, posPkts = 0, posRecords = 0, maxRecords = 0;
+    long rejected = 0, spawnConfirmed = 0, chatsSeen = 0, disconnects = 0;
+    long totRxBytes = 0, totPosRecords = 0;
+    auto t0 = Clock::now(), lastStats = t0, lastTick = t0, lastFac = t0;
+    int connectCursor = 0;
+    auto prevIter = t0; double loopGapMaxMs = 0;
+    double connectBudget = 0;
+
+    auto joined = [&]() { int n = 0; for (auto& b : bots) if (b.state == State::Joined) n++; return n; };
+
+    while (!g_stop) {
+        auto now = Clock::now();
+        double elapsed = std::chrono::duration<double>(now - t0).count();
+        if (elapsed >= duration) break;
+        loopGapMaxMs = std::max(loopGapMaxMs, std::chrono::duration<double, std::milli>(now - prevIter).count()); prevIter = now;
+
+        // Ramp: connect `ramp` bots per second, and reconnect churned bots.
+        connectBudget += ramp * std::chrono::duration<double>(now - lastTick).count();
+        while (connectBudget >= 1.0 && connectCursor < (int)bots.size()) {
+            Bot& b = bots[connectCursor++];
+            b.peer = enet_host_connect(client, &addr, KMP_CHANNEL_COUNT, 0);
+            if (b.peer) { b.peer->data = reinterpret_cast<void*>((uintptr_t)(b.index + 1)); b.state = State::Connecting; }
+            connectBudget -= 1.0;
+        }
+        for (auto& b : bots) {
+            if (b.wantsReconnect && now >= b.nextReconnect) {
+                b.wantsReconnect = false; b.entities.clear(); b.ox.clear(); b.oz.clear(); b.spawnsRequested = 0;
+                b.peer = enet_host_connect(client, &addr, KMP_CHANNEL_COUNT, 0);
+                if (b.peer) { b.peer->data = reinterpret_cast<void*>((uintptr_t)(b.index + 1)); b.state = State::Connecting; }
+            }
+        }
+
+        ENetEvent ev;
+        while (enet_host_service(client, &ev, 1) > 0) {
+            if (!ev.peer || !ev.peer->data) { if (ev.packet) enet_packet_destroy(ev.packet); continue; }
+            Bot& b = bots[(uintptr_t)ev.peer->data - 1];
+            if (ev.type == ENET_EVENT_TYPE_CONNECT) {
+                PacketWriter w; w.WriteHeader(MessageType::C2S_Handshake);
+                MsgHandshake hs{}; hs.protocolVersion = KMP_PROTOCOL_VERSION;
+                std::strncpy(hs.playerName, b.name.c_str(), KMP_MAX_NAME_LENGTH); hs.gameVersionMajor = 1; hs.gameVersionPatch = 68;
+                w.WriteRaw(&hs, sizeof(hs));
+                SendReliable(b.peer, w, txPackets, txBytes);
+                b.state = State::Handshaking;
+            } else if (ev.type == ENET_EVENT_TYPE_RECEIVE) {
+                rxPackets++; rxBytes += (long)ev.packet->dataLength; totRxBytes += (long)ev.packet->dataLength;
+                factions[b.faction].rxBytes += (long)ev.packet->dataLength;
+                PacketReader r(ev.packet->data, ev.packet->dataLength); PacketHeader h;
+                if (r.ReadHeader(h)) switch (h.type) {
+                case MessageType::S2C_HandshakeAck: {
+                    MsgHandshakeAck ack;
+                    if (!r.ReadRaw(&ack, sizeof(ack))) break;
+                    b.playerId = ack.playerId; b.state = State::Joined; b.connectedAt = Clock::now();
+                    b.nextChat = b.connectedAt + std::chrono::milliseconds((int)Rand(4000, 20000));
+                    factions[b.faction].joined++;
+                    Emit({{"type", "event"}, {"action", "joined"}, {"faction", b.faction}, {"bot", b.name}, {"text", b.name + " joined the server"}});
+                    // Spawn this bot's squad around its position.
+                    for (int k = 0; k < b.wantEntities; k++) {
+                        float ang = 6.2831f * k / std::max(1, b.wantEntities), rad = 6.f + 2.f * k;
+                        b.ox.push_back(std::cos(ang) * rad); b.oz.push_back(std::sin(ang) * rad);
+                        PacketWriter w; w.WriteHeader(MessageType::C2S_EntitySpawnReq);
+                        w.WriteU32((uint32_t)(b.index * 1000 + k + 1));
+                        w.WriteU8(static_cast<uint8_t>(EntityType::PlayerCharacter));
+                        w.WriteU32(b.playerId); w.WriteU32(0);
+                        w.WriteF32(b.x + b.ox.back()); w.WriteF32(b.y); w.WriteF32(b.z + b.oz.back());
+                        w.WriteU32(Quat().Compress()); w.WriteU32((uint32_t)b.faction);
+                        std::string tn = "Greenlander"; w.WriteU16((uint16_t)tn.size()); w.WriteRaw(tn.data(), tn.size());
+                        SendReliable(b.peer, w, txPackets, txBytes); b.spawnsRequested++;
+                    }
+                    break;
+                }
+                case MessageType::S2C_HandshakeReject: {
+                    rejected++; b.state = State::Dead;
+                    Emit({{"type", "event"}, {"action", "rejected"}, {"faction", b.faction}, {"bot", b.name}, {"text", b.name + " was turned away (server full or version mismatch)"}});
+                    break;
+                }
+                case MessageType::S2C_EntitySpawn: {
+                    uint32_t entId, owner, tmpl, q, fac; uint8_t type; float px, py, pz;
+                    // Wire layout (server.cpp HandleEntitySpawnReq): entityId, type, owner, template, pos, quat, faction.
+                    // NB: the MsgEntitySpawn struct in messages.h also lists a `generation` field the server never sends.
+                    if (r.ReadU32(entId) && r.ReadU8(type) && r.ReadU32(owner) && r.ReadU32(tmpl) &&
+                        r.ReadVec3(px, py, pz) && r.ReadU32(q) && r.ReadU32(fac)) {
+                        if (owner == b.playerId && b.playerId != 0) {
+                            b.entities.push_back(entId); spawnConfirmed++; factions[b.faction].entities++;
+                            if ((int)b.entities.size() == b.wantEntities)
+                                Emit({{"type", "event"}, {"action", "spawned"}, {"faction", b.faction}, {"bot", b.name}, {"text", b.name + " fielded a squad of " + std::to_string(b.wantEntities)}});
+                        }
+                    }
+                    break;
+                }
+                case MessageType::S2C_PositionUpdate: {
+                    uint32_t src; uint8_t cnt; r.ReadU32(src); r.ReadU8(cnt);
+                    posPkts++; posRecords += cnt; totPosRecords += cnt; maxRecords = std::max<long>(maxRecords, cnt);
+                    break;
+                }
+                case MessageType::S2C_ChatMessage: chatsSeen++; break;
+                default: break;
+                }
+                enet_packet_destroy(ev.packet);
+            } else if (ev.type == ENET_EVENT_TYPE_DISCONNECT) {
+                if (b.state == State::Joined) {
+                    disconnects++; factions[b.faction].joined--;
+                    Emit({{"type", "event"}, {"action", "disconnected"}, {"faction", b.faction}, {"bot", b.name}, {"text", b.name + " left the server"}});
+                }
+                b.state = State::Dead; b.peer = nullptr;
+            }
+        }
+
+        // 20 Hz: walk each squad and send one batched position update per bot.
+        if (now - lastTick >= std::chrono::milliseconds(KMP_TICK_INTERVAL_MS)) {
+            float dt = std::chrono::duration<float>(now - lastTick).count(); lastTick = now;
+            for (auto& b : bots) {
+                if (b.state != State::Joined || b.entities.empty()) continue;
+                b.heading += Rand(-0.25f, 0.25f);
+                float dx = b.homeX - b.x, dz = b.homeZ - b.z;
+                if (dx * dx + dz * dz > 200.f * 200.f) b.heading = std::atan2(dz, dx);   // stay near home
+                b.x += std::cos(b.heading) * 5.f * dt; b.z += std::sin(b.heading) * 5.f * dt;
+                PacketWriter w; w.WriteHeader(MessageType::C2S_PositionUpdate);
+                int n = (int)std::min<size_t>(b.entities.size(), 255); w.WriteU8((uint8_t)n);
+                Quat rot; rot.x = 0; rot.y = std::sin(b.heading * 0.5f); rot.z = 0; rot.w = std::cos(b.heading * 0.5f);
+                for (int k = 0; k < n; k++) {
+                    CharacterPosition cp{}; cp.entityId = b.entities[k];
+                    cp.posX = b.x + b.ox[k]; cp.posY = b.y; cp.posZ = b.z + b.oz[k];
+                    cp.compressedQuat = rot.Compress(); cp.animStateId = 1; cp.moveSpeed = 85; cp.flags = 0x01;
+                    w.WriteRaw(&cp, sizeof(cp));
+                }
+                ENetPacket* pkt = enet_packet_create(w.Data(), w.Size(), ENET_PACKET_FLAG_UNSEQUENCED);
+                if (pkt && enet_peer_send(b.peer, KMP_CHANNEL_UNRELIABLE_SEQ, pkt) == 0) { txPackets++; txBytes += (long)w.Size(); }
+                // Occasional chatter, and optional churn (leave and come back later).
+                if (now >= b.nextChat) {
+                    b.nextChat = now + std::chrono::milliseconds((int)Rand(8000, 30000));
+                    if (!b.chat.empty()) {
+                        const std::string& line = b.chat[rng() % b.chat.size()];
+                        PacketWriter c; c.WriteHeader(MessageType::C2S_ChatMessage); c.WriteU32(b.playerId); c.WriteString(line);
+                        SendReliable(b.peer, c, txPackets, txBytes); factions[b.faction].chats++;
+                        Emit({{"type", "event"}, {"action", "chat"}, {"faction", b.faction}, {"bot", b.name}, {"text", b.name + ": \"" + line + "\""}});
+                    }
+                    if (churn > 0 && Rand(0, 1) < churn) {
+                        enet_peer_disconnect(b.peer, 0); b.wantsReconnect = true; b.nextReconnect = now + std::chrono::milliseconds((int)Rand(3000, 9000));
+                    }
+                }
+            }
+            enet_host_flush(client);
+        }
+
+        if (now - lastStats >= std::chrono::seconds(1)) {
+            double secs = std::chrono::duration<double>(now - lastStats).count(); lastStats = now;
+            double rttSum = 0; int rttN = 0; long rttMax = 0;
+            for (auto& b : bots) if (b.state == State::Joined && b.peer) { rttSum += b.peer->roundTripTime; rttN++; rttMax = std::max<long>(rttMax, b.peer->roundTripTime); }
+            Emit({{"type", "stats"}, {"t", (int)elapsed}, {"bots", bots.size()}, {"joined", joined()}, {"rejected", rejected},
+                  {"disconnects", disconnects}, {"rxPps", rxPackets / secs}, {"rxKBps", rxBytes / 1024.0 / secs},
+                  {"txPps", txPackets / secs}, {"txKBps", txBytes / 1024.0 / secs}, {"posPps", posPkts / secs},
+                  {"posRecordsPerSec", posRecords / secs}, {"maxRecordsInPacket", maxRecords},
+                  {"rttAvgMs", rttN ? rttSum / rttN : 0.0}, {"rttMaxMs", rttMax}, {"loopGapMaxMs", loopGapMaxMs}, {"spawnConfirmed", spawnConfirmed}});
+            rxPackets = rxBytes = txPackets = txBytes = posPkts = posRecords = 0; maxRecords = 0; loopGapMaxMs = 0;
+        }
+        if (now - lastFac >= std::chrono::seconds(2)) {
+            lastFac = now; json arr = json::array();
+            for (auto& [id, fa] : factions) arr.push_back({{"id", id}, {"name", fa.name}, {"bots", fa.bots}, {"joined", fa.joined}, {"entities", fa.entities}, {"rxKB", fa.rxBytes / 1024}, {"chats", fa.chats}});
+            Emit({{"type", "factions"}, {"factions", arr}});
+        }
+    }
+
+    for (auto& b : bots) if (b.peer && b.state == State::Joined) enet_peer_disconnect_now(b.peer, 0);
+    enet_host_flush(client);
+    Emit({{"type", "done"}, {"joined", joined()}, {"rejected", rejected}, {"spawnConfirmed", spawnConfirmed},
+          {"totalRxMB", totRxBytes / 1048576.0}, {"totalPosRecords", totPosRecords}, {"chatsSeen", chatsSeen}});
+    enet_host_destroy(client); enet_deinitialize();
+    return 0;
+}

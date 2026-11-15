@@ -1,0 +1,11 @@
+{
+  "name": "kenshi-strategic-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Engine-independent strategic layer: factions, territory, wars, rise and fall of nations",
+  "scripts": {
+    "sim": "node src/cli.js",
+    "test": "node --test"
+  }
+}
