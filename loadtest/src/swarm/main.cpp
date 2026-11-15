@@ -20,6 +20,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <unordered_map>
 #include <unordered_set>
 #include <random>
 #include <string>
@@ -44,6 +45,7 @@ struct Bot {
     Clock::time_point scriptAt;
 
     std::unordered_set<uint32_t> expected;   // entity ids this bot should be hearing about this second
+    std::unordered_map<uint32_t, Clock::time_point> lastSeen;   // when this bot last received an update for each entity (freshness)
     long recvExpected = 0, recvOther = 0;     // position records received for expected / unexpected entities
     ENetPeer* peer = nullptr;
     State state = State::Idle;
@@ -228,7 +230,7 @@ int main(int argc, char** argv) {
                 case MessageType::S2C_PositionUpdate: {
                     uint32_t src; uint8_t cnt; r.ReadU32(src); r.ReadU8(cnt);
                     posPkts++; posRecords += cnt; totPosRecords += cnt; maxRecords = std::max<long>(maxRecords, cnt);
-                    for (int k = 0; k < cnt; k++) { CharacterPosition cp; if (!r.ReadRaw(&cp, sizeof(cp))) break; if (b.expected.count(cp.entityId)) b.recvExpected++; else b.recvOther++; }
+                    { const auto tNow = Clock::now(); for (int k = 0; k < cnt; k++) { CharacterPosition cp; if (!r.ReadRaw(&cp, sizeof(cp))) break; if (b.expected.count(cp.entityId)) b.recvExpected++; else b.recvOther++; b.lastSeen[cp.entityId] = tNow; } }
                     break;
                 }
                 case MessageType::S2C_ChatMessage: chatsSeen++; break;
@@ -301,6 +303,35 @@ int main(int argc, char** argv) {
                   {"txPps", txPackets / secs}, {"txKBps", txBytes / 1024.0 / secs}, {"posPps", posPkts / secs},
                   {"posRecordsPerSec", posRecords / secs}, {"maxRecordsInPacket", maxRecords},
                   {"rttAvgMs", rttN ? rttSum / rttN : 0.0}, {"rttMaxMs", rttMax}, {"loopGapMaxMs", loopGapMaxMs}, {"spawnConfirmed", spawnConfirmed}});
+            // Freshness: for every entity within 3 zones of a client, how old is the newest update the client holds?
+            // Bucketed by zone distance. An entity with nothing for 2 s counts as silent (and as 2000 ms old), whether the
+            // server chose not to send it (by design) or sent it too slowly: the buckets tell the two apart.
+            {
+                std::vector<double> ages[4];
+                const auto tNow = Clock::now();
+                for (auto& b : bots) {
+                    if (b.state != State::Joined) continue;
+                    const ZoneCoord mine = ZoneCoord::FromWorldPos(Vec3(b.x, 0, b.z), KMP_ZONE_SIZE);
+                    for (auto& o : bots) {
+                        if (&o == &b || o.state != State::Joined) continue;
+                        for (size_t k = 0; k < o.entities.size(); k++) {
+                            const ZoneCoord theirs = ZoneCoord::FromWorldPos(Vec3(o.x + o.ox[k], 0, o.z + o.oz[k]), KMP_ZONE_SIZE);
+                            const int d = std::max(std::abs(mine.x - theirs.x), std::abs(mine.y - theirs.y));
+                            if (d > 3) continue;
+                            auto it = b.lastSeen.find(o.entities[k]);
+                            double age = it == b.lastSeen.end() ? 2000.0 : std::min(2000.0, std::chrono::duration<double, std::milli>(tNow - it->second).count());
+                            ages[d].push_back(age);
+                        }
+                    }
+                }
+                json fr = {{"type", "freshness"}, {"t", (int)elapsed}};
+                for (int d = 0; d < 4; d++) {
+                    auto& v = ages[d]; std::sort(v.begin(), v.end());
+                    double mean = 0; long silent = 0; for (double a : v) { mean += a; if (a >= 2000.0) silent++; }
+                    fr["d" + std::to_string(d)] = {{"n", v.size()}, {"meanMs", v.empty() ? 0.0 : mean / v.size()}, {"p95Ms", v.empty() ? 0.0 : v[std::min(v.size() - 1, (size_t)(v.size() * 0.95))]}, {"silentShare", v.empty() ? 0.0 : (double)silent / v.size()}};
+                }
+                Emit(fr);
+            }
             // Delivery: of the updates each client SHOULD have received this second (20 Hz per entity it should know about),
             // what fraction arrived? Judged against what the layout implies, not against what the server chose to send.
             double expSum = 0, gotSum = 0, otherSum = 0; int measured = 0;

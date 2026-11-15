@@ -448,6 +448,26 @@ measured 10.8% and 13.5% in two runs). Bots only walk, with no combat, building 
 server used about 22% of a core). The delivered metric assumes a client needs its 3x3 zone neighbourhood at full rate, which is
 a design choice, not a measurement of what players need.
 
+**Freshness: a second yardstick (added after the first results).** "Delivered" averages over entities, which can hide *who* is
+losing out. The swarm now also records, for every entity within 3 zones of a client, how old the newest update the client holds
+is, bucketed by zone distance; an entity with nothing for 2 s counts as *silent* and as 2,000 ms old. Raw rows:
+`loadtest/results/freshness-check-2026-11-15.jsonl`. I first checked it against three cases whose outcome I could predict:
+
+| case | distance 0 | distance 1 | distance 2 | distance 3 |
+|---|---|---|---|---|
+| spread, chunk-unl (full rate, no cap) | 22 ms (p95 27), 0% silent | 23 ms, 0% | 23 ms, 0% | 22 ms, 0% |
+| spread, interest (cap in force) | 133 ms (p95 312), 0% | 157 ms (p95 322), 1% | 98% silent (by design) | 100% silent (by design) |
+| hub, chunk (cap in force) | **1,170 ms, 56% silent** | | | |
+
+- A full-rate server is as fresh as a 20 Hz tick allows (about half a tick, 22-23 ms), at every distance.
+- Interest management removes distant entities as designed, but where the cap binds the *near* entities are already 130-160 ms old
+  on average with a 95th percentile near 320 ms, **beyond the 250 ms the client extrapolates**: they would visibly stutter.
+- The cap does not degrade evenly. In the hub, "11% delivered" does not mean every entity updates at 2 Hz: **over half the entities got
+  nothing at all for two seconds** while the rest were served. The throttle drops whole packets, and the entity order is the same each
+  tick, so the same entities are starved. A deliberate policy that spreads a budget across entities (that is what `interest_policy.h`
+  decides) can be fairer than the cap even when it sends the same number of updates. Policies should be judged on freshness by distance,
+  not on the delivered share alone.
+
 **A shutdown bug found on the way.** The stock server's signal handler logs through spdlog, which is unsafe inside a signal
 handler: if the signal lands while the main thread is logging (as 104 players disconnect), the process can deadlock on the
 logger's lock. My first experiment script hit this and hung for 16 minutes. The patched copy's handler now only sets an atomic flag.
