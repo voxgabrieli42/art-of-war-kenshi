@@ -1,0 +1,373 @@
+// The bridge: how a Kenshi game server (the plugin side) talks to the strategic server.
+// Transport-independent: a connection is any object with send(obj) and close(). See ../../docs/BRIDGE.md.
+//
+//   uplink   (game -> strategy): requests and facts: players joining, positions, kills, crimes, commands
+//   downlink (strategy -> game): a numbered event stream that survives reconnects, plus direct replies
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { addPlayerFaction, issueOrder, setPlayerOnline, commitCrime, rulerOf, seasonOf, lordOf, atWar, OFFENCES } from './sim.js';
+
+export const PROTOCOL = 1;
+export const MAX_LINE = 64 * 1024;
+const BUFFER_SIZE = 5000;
+const HIDDEN = new Set(['intrigue', 'presence']); // secrets stay on the strategic side (fog of war)
+// Placeholder world bounds in Kenshi units: they MUST be calibrated against the real game map.
+export const DEFAULT_MAP = { minX: -100000, maxX: 100000, minZ: -100000, maxZ: 100000, calibrated: false };
+
+// "minX,maxX,minZ,maxZ" in Kenshi units, e.g. BRIDGE_MAP=-60000,60000,-45000,45000. Marks the map as calibrated.
+export function parseMap(text) {
+  const p = String(text).split(',').map((x) => Number(x.trim()));
+  if (p.length !== 4 || p.some((x) => !Number.isFinite(x) || Math.abs(x) > 1e7)) throw new Error('BRIDGE_MAP must be four numbers: minX,maxX,minZ,maxZ');
+  const [minX, maxX, minZ, maxZ] = p;
+  if (minX >= maxX || minZ >= maxZ) throw new Error('BRIDGE_MAP needs minX < maxX and minZ < maxZ');
+  return { minX, maxX, minZ, maxZ, calibrated: true };
+}
+
+export class BridgeError extends Error { constructor(code, message) { super(message); this.code = code; } }
+const need = (cond, code, msg) => { if (!cond) throw new BridgeError(code, msg); };
+
+// ───────────── Authentication ─────────────
+export const proofFor = (keyHex, nonce, id) => crypto.createHmac('sha256', Buffer.from(keyHex, 'hex')).update(`${nonce}:${id}`).digest('hex');
+
+export function loadOrCreateKey(file) {
+  if (fs.existsSync(file)) {
+    const k = fs.readFileSync(file, 'utf8').trim();
+    if (!/^[0-9a-f]{64}$/.test(k)) throw new Error(`${file} is not a 64-character hex key`);
+    return k;
+  }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const k = crypto.randomBytes(32).toString('hex');
+  fs.writeFileSync(file, k + '\n', { mode: 0o600 });
+  return k;
+}
+
+// ───────────── Validation ─────────────
+const isNum = (v) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) < 1e7;
+const isUid = (v) => typeof v === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(v);
+const cleanName = (v, max = 30) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, max) : '');
+export const cleanOrder = (o) => {
+  need(o && typeof o === 'object' && typeof o.type === 'string', 'bad_order', 'order.type is required');
+  const out = {};
+  for (const k of ['type', 'job', 'rank', 'offence', 'punishment', 'building', 'name', 'kind']) if (typeof o[k] === 'string') out[k] = o[k].slice(0, 40);
+  for (const k of ['member', 'site', 'from', 'to', 'amount', 'days', 'army', 'general']) if (isNum(o[k])) out[k] = o[k];
+  return out;
+};
+
+// After a restart no game server is connected yet, so nobody is online. Human-led factions go to sleep
+// (protected) until their game server reconnects and its players join again.
+export function markEveryoneOffline(w) {
+  for (const a of w.accounts?.values() ?? []) { a.online = false; a.session = null; }
+  for (const f of w.factions.values()) if (f.kind === 'player' && !f.bot) f.online = false;
+}
+
+export class Bridge {
+  constructor({ getWorld, key, map = DEFAULT_MAP, now = Date.now, maxSessions = 4 }) {
+    this.getWorld = getWorld; this.key = key; this.map = map; this.now = now; this.maxSessions = maxSessions;
+    this.sessions = new Set(); this.buffer = []; this.seq = 0; this.failures = new Map();
+    this.lastWorld = null;
+    this.epoch = crypto.randomBytes(8).toString('hex'); // names this numbering of messages; it changes on restart or when the world is replaced
+  }
+
+  // ── connections ──
+  connect(transport, remote = 'local') {
+    if (this.sessions.size >= this.maxSessions) { transport.send({ t: 'error', code: 'busy', message: 'too many game servers connected' }); transport.close(); return null; }
+    const s = { transport, remote, nonce: crypto.randomBytes(16).toString('hex'), authed: false, gameId: null, opened: this.now(), last: this.now(), tokens: 200, refilled: this.now(), strikes: 0 };
+    this.sessions.add(s);
+    transport.send({ t: 'hello', v: PROTOCOL, nonce: s.nonce, server: 'art-of-war-kenshi', day: this.getWorld().tick });
+    return s;
+  }
+
+  disconnect(s) {
+    if (!this.sessions.delete(s)) return;
+    const w = this.getWorld(), acc = w.accounts;
+    if (acc) for (const a of acc.values()) if (a.session === s) { this.#setOffline(w, a); }
+  }
+
+  #close(s, code, message) { this.#direct(s, { t: 'error', code, message }); s.transport.close(); this.disconnect(s); }
+  #direct(s, msg) { try { s.transport.send(msg); } catch { /* the connection is gone; disconnect handles cleanup */ } }
+
+  // ── incoming messages ──
+  receive(s, msg) {
+    if (!this.sessions.has(s)) return;
+    const t = this.now();
+    s.tokens = Math.min(200, s.tokens + ((t - s.refilled) / 1000) * 200); s.refilled = t; s.last = t;
+    if (--s.tokens < 0) { if (++s.strikes >= 3) return this.#close(s, 'rate_limited', 'too many messages'); return this.#direct(s, { t: 'error', code: 'rate_limited', message: 'slow down' }); }
+    if (!msg || typeof msg !== 'object' || typeof msg.t !== 'string') return this.#direct(s, { t: 'error', code: 'bad_message', message: 'a message is an object with a string "t"' });
+    if (!s.authed) return msg.t === 'auth' ? this.#auth(s, msg) : this.#close(s, 'auth_required', 'authenticate first');
+    const id = msg.id;
+    try {
+      const h = this.handlers[msg.t];
+      need(h, 'unknown_message', `unknown message type "${String(msg.t).slice(0, 30)}"`);
+      const res = h.call(this, s, msg, this.getWorld());
+      if (id !== undefined && res !== undefined) this.#direct(s, { t: 'result', id, ok: true, ...res });
+    } catch (e) {
+      if (!(e instanceof BridgeError)) { console.error('bridge handler failed:', e); e = new BridgeError('internal', 'internal error'); }
+      this.#direct(s, { t: 'error', ...(id !== undefined ? { id } : {}), code: e.code, message: e.message });
+    }
+  }
+
+  #auth(s, m) {
+    const addr = s.remote, now = this.now();
+    const recent = (this.failures.get(addr) || []).filter((x) => now - x < 60000);
+    if (recent.length >= 5) return this.#close(s, 'locked', 'too many failed attempts; wait a minute');
+    const okShape = m.v === PROTOCOL && typeof m.id === 'string' && /^[A-Za-z0-9_.:-]{1,48}$/.test(m.id) && typeof m.proof === 'string' && /^[0-9a-f]{64}$/.test(m.proof);
+    const expected = okShape ? proofFor(this.key, s.nonce, m.id) : null;
+    if (!okShape || !crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(m.proof))) {
+      recent.push(now); this.failures.set(addr, recent);
+      return this.#close(s, 'auth_failed', okShape ? 'bad proof' : 'malformed auth');
+    }
+    for (const o of [...this.sessions]) if (o !== s && o.authed && o.gameId === m.id) { this.#direct(o, { t: 'error', code: 'replaced', message: 'another connection took over this game id' }); o.transport.close(); this.disconnect(o); }
+    s.authed = true; s.gameId = m.id;
+    const w = this.getWorld();
+    if (!this.lastWorld) this.#rebaseline(w);
+    const resume = Number.isInteger(m.resume) && m.resume >= 0 ? m.resume : 0;
+    const oldest = this.buffer.length ? this.buffer[0].seq : this.seq + 1;
+    // A resume number only means something within the numbering (epoch) it came from, and only while we still hold what they missed.
+    const gap = resume > 0 && (m.epoch !== this.epoch || resume < oldest - 1);
+    this.#direct(s, { t: 'ready', v: PROTOCOL, game: m.id, seq: this.seq, day: w.tick, season: seasonOf(w.tick), map: this.map, epoch: this.epoch, gap });
+    if (resume > 0 && !gap) {
+      for (const b of this.buffer) if (b.seq > resume) this.#direct(s, b); // replay exactly what they missed
+    } else {
+      this.#direct(s, this.#snapshot(w)); // a fresh start, or they missed more than we kept: send the whole picture
+    }
+  }
+
+  // ── uplink handlers ──
+  get handlers() {
+    return {
+      ping: (s, m) => ({ t: 'pong', time: m.time ?? null }),
+      ack: (s, m) => { if (Number.isInteger(m.seq)) s.acked = m.seq; },
+      request_snapshot: (s, m, w) => { this.#direct(s, this.#snapshot(w)); return { sent: true }; },
+
+      player_join: (s, m, w) => {
+        need(isUid(m.uid), 'bad_uid', 'uid must be 1-64 letters, digits or _.:-');
+        const name = cleanName(m.name) || m.uid;
+        const accs = (w.accounts ||= new Map());
+        const a = accs.get(m.uid) || { uid: m.uid, name, faction: null, member: null, site: null, pos: null };
+        a.name = name; a.online = true; a.session = s; accs.set(m.uid, a);
+        const f = a.faction != null ? w.factions.get(a.faction) : null;
+        if (f && !f.members.some((x) => x.id === a.member)) { a.faction = null; a.member = null; } // they were expelled or the faction fell while away
+        else if (!f) { a.faction = null; a.member = null; }
+        if (isNum(m.x) && isNum(m.z)) this.#locate(w, a, m.x, m.z, s);
+        this.#presence(w, a, true);
+        return { player: this.#state(w, a) };
+      },
+
+      player_leave: (s, m, w) => {
+        const a = this.#mine(w, s, m.uid);
+        this.#setOffline(w, a);
+        return { left: true };
+      },
+
+      positions: (s, m, w) => {
+        need(Array.isArray(m.list) && m.list.length <= 200, 'bad_positions', 'list must hold at most 200 entries');
+        for (const p of m.list) {
+          if (!p || !isUid(p.uid) || !isNum(p.x) || !isNum(p.z)) continue;
+          const a = w.accounts?.get(p.uid);
+          if (a && a.session === s && a.online) this.#locate(w, a, p.x, p.z, s);
+        }
+      },
+
+      kill: (s, m, w) => {
+        const side = (x) => { if (!x || typeof x !== 'object') return {}; const a = isUid(x.uid) ? w.accounts?.get(x.uid) : null; return { acc: a, faction: a ? a.faction : (Number.isInteger(x.faction) ? x.faction : null) }; };
+        const k = side(m.killer), v = side(m.victim);
+        const out = { warScore: false, bounty: null };
+        if (k.faction != null && v.faction != null && k.faction !== v.faction && atWar(w, k.faction, v.faction)) {
+          const war = w.wars.get(k.faction < v.faction ? `${k.faction}-${v.faction}` : `${v.faction}-${k.faction}`);
+          if (war?.score) { war.score[k.faction] += 0.25; war.exh[v.faction] += 0.2; out.warScore = true; }
+        }
+        // Killing the leader of a nation with a price on its head collects the bounty.
+        const vf = v.faction != null ? w.factions.get(v.faction) : null;
+        if (v.acc && vf && rulerOf(vf)?.id === v.acc.member && k.faction != null && k.faction !== v.faction) {
+          const i = w.bounties.reduce((best, b, n) => (b.target === vf.id && (best < 0 || b.amount > w.bounties[best].amount) ? n : best), -1);
+          const reward = i >= 0 ? w.bounties.splice(i, 1)[0] : null;
+          if (reward) {
+            const kf = w.factions.get(k.faction); if (kf) kf.treasury += reward.amount;
+            w.events.push({ seq: ++w.seq, tick: w.tick, type: 'bounty_claimed', category: 'bounty', text: `${k.acc ? k.acc.name : 'A hunter'} collected ${reward.amount} gold for the head of ${vf.leader} of ${vf.name}`, a: reward.issuer, b: vf.id });
+            out.bounty = reward.amount;
+          }
+        }
+        return out;
+      },
+
+      crime: (s, m, w) => {
+        const a = this.#mine(w, s, m.uid);
+        need(typeof m.offence === 'string' && m.offence in OFFENCES, 'bad_offence', `offence must be one of ${Object.keys(OFFENCES).join(', ')}`);
+        const f = a.faction != null ? w.factions.get(a.faction) : null, mem = f?.members.find((x) => x.id === a.member);
+        need(f && mem, 'no_faction', 'only members of a faction are subject to its law');
+        const r = commitCrime(w, f, mem, m.offence);
+        return { legal: !!r.legal, caught: !!r.caught, punishment: r.punishment ?? null };
+      },
+
+      found_faction: (s, m, w) => {
+        const a = this.#mine(w, s, m.uid);
+        need(a.faction == null, 'already_member', 'leave your faction first');
+        need(isNum(m.x) && isNum(m.z) || a.pos, 'need_position', 'a position is required to found a faction');
+        const p = isNum(m.x) ? { x: m.x, z: m.z } : a.pos;
+        const site = this.#nearestFree(w, p.x, p.z);
+        need(site, 'no_land', 'there is no unclaimed land left to settle');
+        const name = cleanName(m.name, 40) || `${a.name}'s Banner`;
+        need(!w.usedNames.has(name), 'name_taken', 'that faction name is taken');
+        const f = addPlayerFaction(w, { siteId: site.id, name, ruler: a.name });
+        a.faction = f.id; a.member = rulerOf(f).id; a.site = site.id; f.online = true;
+        return { player: this.#state(w, a) };
+      },
+
+      join_faction: (s, m, w) => {
+        const a = this.#mine(w, s, m.uid);
+        need(a.faction == null, 'already_member', 'leave your faction first');
+        const f = w.factions.get(m.faction);
+        need(f, 'no_such_faction', 'unknown faction');
+        need(f.ai, 'closed', 'only non-player nations accept recruits this way');
+        const r = issueOrder(w, f.id, { type: 'recruit', name: a.name, kind: 'player' });
+        need(r.ok, 'refused', r.reason);
+        a.faction = f.id; a.member = r.member;
+        return { player: this.#state(w, a) };
+      },
+
+      leave_faction: (s, m, w) => {
+        const a = this.#mine(w, s, m.uid);
+        const f = a.faction != null ? w.factions.get(a.faction) : null;
+        need(f, 'no_faction', 'you are not in a faction');
+        const mem = f.members.find((x) => x.id === a.member);
+        need(!mem || mem.rank !== 'ruler', 'ruler', 'a ruler cannot simply leave; hand over the realm first');
+        if (mem) f.members.splice(f.members.indexOf(mem), 1);
+        a.faction = null; a.member = null;
+        return { player: this.#state(w, a) };
+      },
+
+      command: (s, m, w) => {
+        const a = this.#mine(w, s, m.uid);
+        need(a.faction != null, 'no_faction', 'you are not in a faction');
+        const f = w.factions.get(a.faction);
+        need(f && f.members.some((x) => x.id === a.member), 'no_faction', 'you are no longer a member');
+        const r = issueOrder(w, a.faction, { ...cleanOrder(m.order), actor: a.member });
+        return { order: r };
+      },
+    };
+  }
+
+  // ── helpers ──
+  #mine(w, s, uid) {
+    need(isUid(uid), 'bad_uid', 'uid must be 1-64 letters, digits or _.:-');
+    const a = w.accounts?.get(uid);
+    need(a && a.online && a.session === s, 'unknown_player', 'that player has not joined through this connection');
+    return a;
+  }
+  #presence(w, a, online) {
+    const f = a.faction != null ? w.factions.get(a.faction) : null;
+    if (f && f.kind === 'player' && rulerOf(f)?.id === a.member) setPlayerOnline(w, f.id, online);
+  }
+  #setOffline(w, a) { if (!a.online) return; a.online = false; a.session = null; this.#presence(w, a, false); }
+
+  // Convert between Kenshi coordinates and the strategic map.
+  toGame(w, site) { const m = this.map; return { x: Math.round(m.minX + (site.x / w.size) * (m.maxX - m.minX)), z: Math.round(m.minZ + (site.y / w.size) * (m.maxZ - m.minZ)) }; }
+  siteAt(w, x, z) {
+    const m = this.map, ax = ((x - m.minX) / (m.maxX - m.minX)) * w.size, ay = ((z - m.minZ) / (m.maxZ - m.minZ)) * w.size;
+    let best = null, bd = Infinity;
+    for (const s of w.sites) { const d = (s.x - ax) ** 2 + (s.y - ay) ** 2; if (d < bd) { bd = d; best = s; } }
+    return best;
+  }
+  #nearestFree(w, x, z) {
+    const m = this.map, ax = ((x - m.minX) / (m.maxX - m.minX)) * w.size, ay = ((z - m.minZ) / (m.maxZ - m.minZ)) * w.size;
+    let best = null, bd = Infinity;
+    for (const s of w.sites) if (s.owner == null) { const d = (s.x - ax) ** 2 + (s.y - ay) ** 2; if (d < bd) { bd = d; best = s; } }
+    return best;
+  }
+  #relation(w, mine, owner) {
+    if (owner == null) return 'unclaimed';
+    if (mine == null) return 'neutral';
+    if (owner === mine) return 'own';
+    if (atWar(w, mine, owner)) return 'enemy';
+    if (w.alliances.has(mine < owner ? `${mine}-${owner}` : `${owner}-${mine}`)) return 'ally';
+    if (lordOf(w, mine) === owner || lordOf(w, owner) === mine) return 'vassal';
+    return 'neutral';
+  }
+  #locate(w, a, x, z, s) {
+    a.pos = { x, z };
+    const site = this.siteAt(w, x, z);
+    if (!site || a.site === site.id) return;
+    a.site = site.id;
+    const owner = site.owner != null ? w.factions.get(site.owner) : null;
+    this.#direct(s, { t: 'territory_enter', uid: a.uid, site: { id: site.id, name: site.name, tier: site.tier, ...this.toGame(w, site) }, owner: owner ? { id: owner.id, name: owner.name, leader: owner.leader } : null, relation: this.#relation(w, a.faction, site.owner), laws: owner ? owner.laws : null });
+  }
+  #state(w, a) {
+    const f = a.faction != null ? w.factions.get(a.faction) : null, mem = f?.members.find((x) => x.id === a.member);
+    return {
+      uid: a.uid, name: a.name, online: a.online,
+      faction: f ? { id: f.id, name: f.name, title: f.leader, kind: f.kind, treasury: Math.round(f.treasury), justice: Math.round(f.justice), laws: f.laws } : null,
+      member: mem ? { id: mem.id, rank: mem.rank, job: mem.job, loyalty: Math.round(mem.loyalty), jailed: mem.jail ? { until: mem.jail.until, offence: mem.jail.offence } : null } : null,
+    };
+  }
+  #snapshot(w, extra = {}) {
+    return {
+      t: 'snapshot', seq: this.seq, day: w.tick, season: seasonOf(w.tick), size: w.size, ...extra,
+      sites: w.sites.map((s) => ({ id: s.id, name: s.name, owner: s.owner, tier: s.tier, ...this.toGame(w, s) })),
+      factions: [...w.factions.values()].map((f) => ({ id: f.id, name: f.name, leader: f.leader, kind: f.kind, sites: w.sites.filter((s) => s.owner === f.id).length })),
+      wars: [...w.wars.values()].map((x) => [x.a, x.b]), alliances: [...w.alliances].map((k) => k.split('-').map(Number)),
+      vassals: [...w.vassals.entries()].map(([vassal, v]) => ({ vassal, lord: v.lord })),
+    };
+  }
+
+  // ── downlink: derive what changed in the world and broadcast it ──
+  #emit(msg) {
+    msg.seq = ++this.seq; this.buffer.push(msg); if (this.buffer.length > BUFFER_SIZE) this.buffer.shift();
+    for (const s of this.sessions) if (s.authed) this.#direct(s, msg);
+  }
+  #rebaseline(w) {
+    this.lastWorld = w; this.eventCursor = w.seq;
+    this.owners = new Map(w.sites.map((s) => [s.id, s.owner]));
+    this.wars = new Set([...w.wars.keys()]); this.alliances = new Set(w.alliances); this.vassals = new Map([...w.vassals.entries()].map(([k, v]) => [k, v.lord]));
+    this.armies = new Set(w.armies.keys()); this.jailed = new Map();
+  }
+
+  tick() {
+    const w = this.getWorld(), now = this.now();
+    for (const s of [...this.sessions]) { // housekeeping: unauthenticated connections and silent ones are dropped
+      if (!s.authed && now - s.opened > 10000) this.#close(s, 'auth_timeout', 'no authentication within 10 s');
+      else if (now - s.last > 60000) this.#close(s, 'idle', 'no messages for 60 s');
+    }
+    if (!this.lastWorld) return this.#rebaseline(w);
+    if (w !== this.lastWorld) { // a brand new world replaced the old one
+      this.#rebaseline(w); this.buffer = []; this.epoch = crypto.randomBytes(8).toString('hex'); // old resume numbers are void now
+      for (const s of this.sessions) if (s.authed) this.#direct(s, this.#snapshot(w, { reset: true }));
+      return;
+    }
+    for (const e of w.events) {
+      if (e.seq <= this.eventCursor || HIDDEN.has(e.category)) continue;
+      const site = e.site != null && w.sites[e.site] ? { id: e.site, ...this.toGame(w, w.sites[e.site]) } : null;
+      this.#emit({ t: 'world_event', day: e.tick, type: e.type, category: e.category, text: e.text, a: e.a ?? null, b: e.b ?? null, faction: e.faction ?? null, site });
+    }
+    this.eventCursor = w.seq;
+    for (const s of w.sites) {
+      if (this.owners.get(s.id) === s.owner) continue;
+      this.owners.set(s.id, s.owner);
+      const o = s.owner != null ? w.factions.get(s.owner) : null;
+      this.#emit({ t: 'territory', site: { id: s.id, name: s.name, tier: s.tier, ...this.toGame(w, s) }, owner: o ? { id: o.id, name: o.name } : null });
+    }
+    const pair = (k) => k.split('-').map(Number);
+    const rel = (set, prev, status, undo) => {
+      for (const k of set) if (!prev.has(k)) { const [a, b] = pair(k); this.#emit({ t: 'relations', a, b, status }); }
+      for (const k of prev) if (!set.has(k)) { const [a, b] = pair(k); this.#emit({ t: 'relations', a, b, status: undo }); }
+    };
+    const wars = new Set(w.wars.keys()); rel(wars, this.wars, 'war', 'peace'); this.wars = wars;
+    const alliances = new Set(w.alliances); rel(alliances, this.alliances, 'allied', 'neutral'); this.alliances = alliances;
+    const vass = new Map([...w.vassals.entries()].map(([k, v]) => [k, v.lord]));
+    for (const [v, l] of vass) if (this.vassals.get(v) !== l) this.#emit({ t: 'relations', a: l, b: v, status: 'vassal' });
+    for (const [v, l] of this.vassals) if (!vass.has(v)) this.#emit({ t: 'relations', a: l, b: v, status: 'free' });
+    this.vassals = vass;
+    const armies = new Set(w.armies.keys());
+    for (const id of armies) if (!this.armies.has(id)) { const a = w.armies.get(id); this.#emit({ t: 'army', op: 'raised', id, faction: a.faction, troops: Math.round(a.troops), site: { id: a.site, ...this.toGame(w, w.sites[a.site]) } }); }
+    for (const id of this.armies) if (!armies.has(id)) this.#emit({ t: 'army', op: 'gone', id });
+    this.armies = armies;
+    for (const a of w.accounts?.values() ?? []) { // players jailed or freed by the law system
+      const f = a.faction != null ? w.factions.get(a.faction) : null, mem = f?.members.find((x) => x.id === a.member);
+      const was = this.jailed.get(a.uid), now_ = mem?.jail ? mem.jail.until : null;
+      if (now_ && was !== now_) { this.jailed.set(a.uid, now_); if (a.session) this.#direct(a.session, { t: 'jail', uid: a.uid, until: now_, offence: mem.jail.offence, day: w.tick }); }
+      else if (!now_ && was) { this.jailed.delete(a.uid); if (a.session) this.#direct(a.session, { t: 'release', uid: a.uid, day: w.tick }); }
+    }
+  }
+
+  status() { return { sessions: [...this.sessions].filter((s) => s.authed).map((s) => ({ game: s.gameId, remote: s.remote })), seq: this.seq, buffered: this.buffer.length, calibrated: !!this.map.calibrated }; }
+}

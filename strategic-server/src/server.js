@@ -4,6 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createWorld, step, snapshot, courtOf, issueOrder } from './sim.js';
 import { saveToFile, loadFromFile } from './persist.js';
+import { Bridge, loadOrCreateKey, markEveryoneOffline, parseMap, DEFAULT_MAP } from './bridge.js';
+import { startBridgeServer } from './bridge-tcp.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4040);
@@ -22,6 +24,17 @@ if (process.env.FRESH !== '1') {
   }
 }
 world ||= createWorld(cfg);
+if (state.resumed) markEveryoneOffline(world); // no game server is connected yet after a restart
+
+// The bridge to the Kenshi game server. Local-only unless BRIDGE_HOST says otherwise; every connection must prove
+// it knows the shared key (data/bridge.key), so exposing it on a private network such as a tailnet is reasonable.
+const BRIDGE_HOST = process.env.BRIDGE_HOST || '127.0.0.1', BRIDGE_PORT = Number(process.env.BRIDGE_PORT || 4042);
+let bridge = null;
+if (process.env.BRIDGE !== '0') {
+  const keyFile = path.join(path.dirname(SAVE_FILE), 'bridge.key');
+  bridge = new Bridge({ getWorld: () => world, key: loadOrCreateKey(keyFile), map: process.env.BRIDGE_MAP ? parseMap(process.env.BRIDGE_MAP) : DEFAULT_MAP });
+  startBridgeServer(bridge, { host: BRIDGE_HOST, port: BRIDGE_PORT }).on('listening', () => console.log(`bridge listening on ${BRIDGE_HOST}:${BRIDGE_PORT} (shared key: ${keyFile})`));
+}
 function save() {
   try { state.saveBytes = saveToFile(world, SAVE_FILE); state.savedAt = Date.now(); state.saveError = null; return true; }
   catch (e) { state.saveError = e.message; console.error('save failed:', e.message); return false; }
@@ -38,7 +51,7 @@ function chronicles() {
     return { id: c.id, name: c.name, leader: c.leader, archetype: c.archetype, kind: c.kind, born: c.born, died: c.died, cause: c.cause, parent: c.parent, counts };
   });
 }
-const meta = () => ({ paused: state.paused, speed: state.speed, seed: cfg.seed, bots: cfg.bots, savedAt: state.savedAt, saveBytes: state.saveBytes, resumed: state.resumed, saveError: state.saveError });
+const meta = () => ({ bridge: bridge ? { host: BRIDGE_HOST, port: BRIDGE_PORT, ...bridge.status() } : null, paused: state.paused, speed: state.speed, seed: cfg.seed, bots: cfg.bots, savedAt: state.savedAt, saveBytes: state.saveBytes, resumed: state.resumed, saveError: state.saveError });
 
 function broadcast() {
   if (!clients.size) { state.lastSeq = world.seq; return; }
@@ -55,6 +68,7 @@ setInterval(() => {
     state.carry -= n;
     for (let i = 0; i < n; i++) step(world);
   }
+  bridge?.tick(); // relay what changed to the game servers, and drop dead connections
   broadcast();
 }, 250);
 

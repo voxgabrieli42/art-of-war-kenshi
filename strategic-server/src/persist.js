@@ -14,6 +14,7 @@ export function serialize(w) {
     if (v instanceof Map) return { __map: [...v.entries()] };
     if (v instanceof Set) return { __set: [...v] };
     if (k === '_dist' || k === '_mods') return undefined; // caches, recomputed every tick
+    if (k === 'session') return undefined; // a live network connection (on a bridge account), never saved
     return v;
   });
 }
@@ -31,7 +32,7 @@ export function deserialize(text) {
 // Saves written by an older version lack the fields later features added. Fill them with neutral
 // defaults so an old world keeps running under new code instead of crashing on the first tick.
 function migrate(w) {
-  w.vassals ||= new Map(); w.armies ||= new Map(); w.nextArmyId ||= 1;
+  w.vassals ||= new Map(); w.armies ||= new Map(); w.nextArmyId ||= 1; w.accounts ||= new Map();
   w.routes ||= new Map(); w.bounties ||= []; w.nextBountyId ||= 1; w.nextMemberId ||= 1;
   w.activity ??= 1; w.onlinePlayers ??= 0; w.chronicle ||= new Map(); w.truces ||= new Map(); w.alliances ||= new Set();
   for (const war of w.wars.values()) { war.score ||= { [war.a]: 0, [war.b]: 0 }; war.reason ||= 'conquest'; }

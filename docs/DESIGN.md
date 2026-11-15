@@ -259,6 +259,27 @@ All in `strategic-server/src/sim.js`; players and AI use the same functions (`es
 - **Known gaps:** armies cannot split or merge, there are no cavalry/siege-engine unit types, no
   ambushes or feints, no naval or caravan-escort roles, and combat constants are first guesses.
 
+### 10.6 The bridge to the game (implemented on the strategic side: `docs/BRIDGE.md`)
+- **What it is:** a TCP, newline-delimited-JSON protocol (v1) between a Kenshi game server plugin and the
+  strategic server, on port 4042 (local by default). Uplink: players joining and leaving, positions, kills,
+  crimes, founding and joining factions, and in-game commands run through the same permission matrix as the
+  dashboard. Downlink: a numbered, resumable stream of world events, territory changes, wars/alliances/vassals,
+  armies and jail notices, plus direct replies.
+- **Security:** a per-connection HMAC proof over a fresh nonce (the shared key never crosses the network),
+  lockout after 5 failures, rate limits, size and range limits on everything, idle and auth timeouts, a key file
+  created `0600` and git-ignored, and secrets (espionage) never sent. A holder of the key is trusted for player identity.
+- **Delivery:** every broadcast has a consecutive `seq`; reconnecting with `resume` + the last `epoch` replays exactly
+  what was missed; a restart, a world reset or a buffer overflow produces a fresh snapshot instead. (The epoch was
+  added after reading the docs against the code showed that restarts silently reset the numbering.)
+- **Accounts:** player id -> faction and member are saved with the world. After a restart everyone starts offline
+  (under protection) until their game server reports them again.
+- **Verified:** 36 bridge tests (including a client rebuilt only from messages matching the real world after 1,200
+  days, and real-socket tests), and a separately written C++ client (own SHA-256/HMAC, checked against the RFC 4231
+  and NIST vectors) that interoperates over TCP and is refused with a wrong key.
+- **Not verified / not built:** the Kenshi plugin itself; map calibration (placeholder bounds, flagged
+  `calibrated:false` until `BRIDGE_MAP` is set); the Windows branch of the C++ client; several game servers at once;
+  spawning garrison NPCs in-game; player-approved recruiting; TLS (use a private network).
+
 ## 11. Findings from reading KenshiMP.Server (R2; NerChyS_Kenshi_mp, MIT)
 Read-only review of source; nothing built or run. Line refs are to `KenshiMP.Server/server.cpp`.
 - **Protocol:** ENet, 3 channels (reliable ordered / reliable unordered / unreliable sequenced),

@@ -12,16 +12,19 @@ The design lives in [`docs/DESIGN.md`](docs/DESIGN.md).
 | `strategic-server/` | The engine-independent strategic layer: world, factions, hierarchy and law, wars, armies, trade, bounties, espionage, save/resume, plus the live web dashboard. Plain Node, no dependencies. |
 | `loadtest/` | A Linux build of the community Kenshi multiplayer server and a bot swarm with a web monitor, used to measure how many players the sync layer can carry. |
 | `research/` | Read-only clones of the existing Kenshi multiplayer projects and tooling (third-party licences apply; see the design doc). |
-| `docs/` | The design document, including measured findings. |
+| `docs/` | The design document (`DESIGN.md`, with measured findings) and the game bridge protocol (`BRIDGE.md`). |
 
 ## Run it
 ```bash
 cd strategic-server
-npm test                                  # 70+ tests
+npm test                                  # 110+ tests (needs g++ for the C++ interop tests; they skip without it)
 pm2 start ecosystem.config.cjs            # dashboard on http://127.0.0.1:4040 (local only)
 node src/cli.js --seed=1 --ticks=2000     # headless simulation, writes SVG maps to out/
 ```
 View it from your own machine through an SSH tunnel: `ssh -L 4040:localhost:4040 <user>@<server>`.
 The world autosaves every 30 s to `strategic-server/data/world.json` and resumes on restart.
 
-Ports used: 4040 (dashboard), 4041 (swarm monitor), 4050 (load-test game server, UDP).
+Ports used: 4040 (dashboard), 4041 (swarm monitor), 4042 (game bridge, TCP, local by default), 4050 (load-test game server, UDP).
+
+The bridge's shared key is created at `strategic-server/data/bridge.key` (private, git-ignored). Try it with
+`node tools/bridge-client.js --key-file data/bridge.key` from `strategic-server/`.

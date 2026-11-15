@@ -66,6 +66,6 @@ export function generateWorld({ seed = 1, sites = 120, size = 1000 } = {}) {
     seed, size, rng, tick: 0, sites: list,
     factions: new Map(), squads: new Map(), wars: new Map(), alliances: new Set(), truces: new Map(),
     events: [], stats: { events: {} }, history: [],
-    seq: 0, nextFactionId: 1, nextSquadId: 1, usedNames: new Set(used), chronicle: new Map(), bots: [], routes: new Map(), vassals: new Map(), armies: new Map(), nextArmyId: 1, bounties: [], nextBountyId: 1, nextMemberId: 1, activity: 1, onlinePlayers: 0,
+    seq: 0, nextFactionId: 1, nextSquadId: 1, usedNames: new Set(used), chronicle: new Map(), bots: [], routes: new Map(), vassals: new Map(), accounts: new Map(), armies: new Map(), nextArmyId: 1, bounties: [], nextBountyId: 1, nextMemberId: 1, activity: 1, onlinePlayers: 0,
   };
 }

@@ -1,7 +1,7 @@
 import { generateWorld, TIERS } from './world.js';
 import { factionName, leaderName, compass } from './names.js';
 import { stepArmies, aiArmies, seasonOf, armiesOf } from './armies.js';
-import { initHierarchy, stepHierarchy, getMods, succeedRuler, onSiteCaptured, recruitMembers, distributeMembers, pickRebelGovernor, hasRebelGovernor, titleOf } from './hierarchy.js';
+import { initHierarchy, stepHierarchy, rulerOf as rulerOfFaction, refreshLeader, getMods, succeedRuler, onSiteCaptured, recruitMembers, distributeMembers, pickRebelGovernor, hasRebelGovernor, titleOf } from './hierarchy.js';
 export { raiseArmy, marchArmy, retreatArmy, disbandArmy, seasonOf, armiesOf, maxArmies } from './armies.js';
 export { issueOrder, courtOf, commitCrime, rulerOf, JOBS, OFFENCES, PUNISHMENTS, RANK_LEVEL } from './hierarchy.js';
 
@@ -107,9 +107,11 @@ export function createFaction(w, { siteId, kind = 'npc', archetype, name, parent
   return f;
 }
 
-export function addPlayerFaction(w, { siteId, name }) {
+export function addPlayerFaction(w, { siteId, name, ruler = null }) {
   const f = createFaction(w, { siteId, kind: 'player', name, archetype: 'builder', pop: 30, troops: 8, treasury: 200 });
+  if (ruler) { const r = rulerOfFaction(f); r.name = ruler; r.kind = 'player'; r.loyalty = 100; } // a real person rules: never announce a made-up name
   reindex(w);
+  if (ruler) refreshLeader(w, f);
   log(w, 'player_faction', `Player faction ${f.name} (${f.leader}) was founded at ${SN(w, siteId)}`, { faction: f.id });
   return f;
 }

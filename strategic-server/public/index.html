@@ -79,7 +79,7 @@
   <label class="stat">Seed <input id="seed" type="number" value="1"></label>
   <label class="stat">Bots <input id="bots" type="number" value="12" min="0" max="100"></label>
   <button id="reset">New world</button>
-  <button id="save" title="Worlds autosave every 30 s and resume after a restart">Save now</button> <span class="stat" id="saved"></span>
+  <button id="save" title="Worlds autosave every 30 s and resume after a restart">Save now</button> <span class="stat" id="saved"></span> <span class="stat" id="bridge" title="Game servers connected to the strategic server over the bridge"></span>
   <span id="status">connecting…</span>
 </header>
 <div id="toast"></div>
@@ -143,6 +143,7 @@
   }
 
   function syncControls() {
+    const br = $('bridge'); if (br) { const b = meta.bridge; br.textContent = !b ? 'bridge off' : b.sessions.length ? `bridge: ${b.sessions.map((x) => x.game).join(', ')}` : 'bridge: no game server'; br.title = b && !b.calibrated ? 'Connected game servers use the placeholder map bounds: calibrate them in-game.' : 'Game servers connected over the bridge'; }
     const sv = $('saved'); if (sv) sv.textContent = meta.saveError ? 'save FAILED: ' + meta.saveError : meta.savedAt ? `saved ${new Date(meta.savedAt).toLocaleTimeString()}${meta.resumed ? ' · resumed' : ''}` : (meta.resumed ? 'resumed from save' : '');
     $('pause').textContent = meta.paused ? 'Resume' : 'Pause';
     if (document.activeElement !== $('speed')) { $('speed').value = meta.speed; $('speedv').textContent = Math.round(meta.speed); }
