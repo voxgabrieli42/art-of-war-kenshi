@@ -20,6 +20,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <unordered_set>
 #include <random>
 #include <string>
 #include <vector>
@@ -39,7 +40,11 @@ struct Bot {
     std::string name;
     int wantEntities = 1;
     std::vector<std::string> chat;
+    std::vector<std::string> script;     // chat lines typed once, in order, after the squad is out (for /aow commands)
+    Clock::time_point scriptAt;
 
+    std::unordered_set<uint32_t> expected;   // entity ids this bot should be hearing about this second
+    long recvExpected = 0, recvOther = 0;     // position records received for expected / unexpected entities
     ENetPeer* peer = nullptr;
     State state = State::Idle;
     PlayerID playerId = 0;
@@ -67,8 +72,9 @@ static void SendReliable(ENetPeer* p, const PacketWriter& w, long& txPackets, lo
 int main(int argc, char** argv) {
     std::string host = "127.0.0.1", rosterPath;
     int port = 4050, duration = 60, squadOverride = 0;
-    float ramp = 10.f, churn = 0.f;
+    float ramp = 10.f, churn = 0.f, spacing = 900.f;
     unsigned seed = 1;
+    bool hub = false, expectInterest = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() -> const char* { return (i + 1 < argc) ? argv[++i] : ""; };
@@ -80,6 +86,9 @@ int main(int argc, char** argv) {
         else if (a == "--squad") squadOverride = std::atoi(next());
         else if (a == "--churn") churn = (float)std::atof(next());
         else if (a == "--seed") seed = (unsigned)std::atoi(next());
+        else if (a == "--spacing") spacing = (float)std::atof(next());   // distance between faction territories (zones are 750 wide)
+        else if (a == "--hub") hub = true;                                 // worst case: everyone in one place
+        else if (a == "--expect") expectInterest = std::string(next()) == "interest"; // what a client SHOULD receive: all others, or only its zone's neighbourhood
     }
     // Safety: this tool is for load-testing our own server only.
     if (host != "127.0.0.1" && host != "localhost") {
@@ -106,9 +115,11 @@ int main(int argc, char** argv) {
             b.name = mj["name"].get<std::string>().substr(0, KMP_MAX_NAME_LENGTH);
             b.wantEntities = squadOverride > 0 ? squadOverride : std::max(1, mj.value("entities", 1));
             b.chat = chat;
+            if (mj.contains("say")) for (auto& line : mj["say"]) b.script.push_back(line.get<std::string>());
             // Each faction holds its own patch of the map (zones are 750 m wide).
-            b.homeX = -51200.f + 900.f * (fi % 5) + Rand(-120, 120);
-            b.homeZ = 2700.f + 900.f * (fi / 5) + Rand(-120, 120);
+            const int slot = hub ? 0 : fi;
+            b.homeX = -51200.f + spacing * (slot % 5) + Rand(-120, 120);
+            b.homeZ = 2700.f + spacing * (slot / 5) + Rand(-120, 120);
             b.x = b.homeX; b.z = b.homeZ; b.heading = Rand(0, 6.28f);
             bots.push_back(std::move(b));
             fa.bots++;
@@ -207,6 +218,7 @@ int main(int argc, char** argv) {
                         r.ReadVec3(px, py, pz) && r.ReadU32(q) && r.ReadU32(fac)) {
                         if (owner == b.playerId && b.playerId != 0) {
                             b.entities.push_back(entId); spawnConfirmed++; factions[b.faction].entities++;
+                            if ((int)b.entities.size() == b.wantEntities && b.scriptAt == Clock::time_point{}) b.scriptAt = Clock::now() + std::chrono::milliseconds(1500);
                             if ((int)b.entities.size() == b.wantEntities)
                                 Emit({{"type", "event"}, {"action", "spawned"}, {"faction", b.faction}, {"bot", b.name}, {"text", b.name + " fielded a squad of " + std::to_string(b.wantEntities)}});
                         }
@@ -216,9 +228,15 @@ int main(int argc, char** argv) {
                 case MessageType::S2C_PositionUpdate: {
                     uint32_t src; uint8_t cnt; r.ReadU32(src); r.ReadU8(cnt);
                     posPkts++; posRecords += cnt; totPosRecords += cnt; maxRecords = std::max<long>(maxRecords, cnt);
+                    for (int k = 0; k < cnt; k++) { CharacterPosition cp; if (!r.ReadRaw(&cp, sizeof(cp))) break; if (b.expected.count(cp.entityId)) b.recvExpected++; else b.recvOther++; }
                     break;
                 }
                 case MessageType::S2C_ChatMessage: chatsSeen++; break;
+                case MessageType::S2C_SystemMessage: {
+                    uint32_t from; std::string text;
+                    if (r.ReadU32(from) && r.ReadString(text)) Emit({{"type", "event"}, {"action", "system"}, {"faction", b.faction}, {"bot", b.name}, {"text", text}});
+                    break;
+                }
                 default: break;
                 }
                 enet_packet_destroy(ev.packet);
@@ -251,6 +269,12 @@ int main(int argc, char** argv) {
                 }
                 ENetPacket* pkt = enet_packet_create(w.Data(), w.Size(), ENET_PACKET_FLAG_UNSEQUENCED);
                 if (pkt && enet_peer_send(b.peer, KMP_CHANNEL_UNRELIABLE_SEQ, pkt) == 0) { txPackets++; txBytes += (long)w.Size(); }
+                if (!b.script.empty() && b.scriptAt != Clock::time_point{} && now >= b.scriptAt) {
+                    PacketWriter c; c.WriteHeader(MessageType::C2S_ChatMessage); c.WriteU32(b.playerId); c.WriteString(b.script.front());
+                    SendReliable(b.peer, c, txPackets, txBytes);
+                    Emit({{"type", "event"}, {"action", "command"}, {"faction", b.faction}, {"bot", b.name}, {"text", b.name + " types: " + b.script.front()}});
+                    b.script.erase(b.script.begin()); b.scriptAt = now + std::chrono::milliseconds(900);
+                }
                 // Occasional chatter, and optional churn (leave and come back later).
                 if (now >= b.nextChat) {
                     b.nextChat = now + std::chrono::milliseconds((int)Rand(8000, 30000));
@@ -277,6 +301,23 @@ int main(int argc, char** argv) {
                   {"txPps", txPackets / secs}, {"txKBps", txBytes / 1024.0 / secs}, {"posPps", posPkts / secs},
                   {"posRecordsPerSec", posRecords / secs}, {"maxRecordsInPacket", maxRecords},
                   {"rttAvgMs", rttN ? rttSum / rttN : 0.0}, {"rttMaxMs", rttMax}, {"loopGapMaxMs", loopGapMaxMs}, {"spawnConfirmed", spawnConfirmed}});
+            // Delivery: of the updates each client SHOULD have received this second (20 Hz per entity it should know about),
+            // what fraction arrived? Judged against what the layout implies, not against what the server chose to send.
+            double expSum = 0, gotSum = 0, otherSum = 0; int measured = 0;
+            for (auto& b : bots) if (b.state == State::Joined) { expSum += (double)b.expected.size(); gotSum += (double)b.recvExpected; otherSum += (double)b.recvOther; measured++; }
+            double ideal = expSum * KMP_TICK_RATE * secs;
+            Emit({{"type", "delivery"}, {"t", (int)elapsed}, {"expectedPerClient", measured ? expSum / measured : 0.0}, {"deliveryRatio", ideal > 0 ? gotSum / ideal : 0.0}, {"unexpectedShare", gotSum + otherSum > 0 ? otherSum / (gotSum + otherSum) : 0.0}});
+            for (auto& b : bots) { // rebuild each client's expectation from where everyone stands now
+                b.recvExpected = b.recvOther = 0; b.expected.clear();
+                if (b.state != State::Joined) continue;
+                ZoneCoord mine = ZoneCoord::FromWorldPos(Vec3(b.x, 0, b.z), KMP_ZONE_SIZE);
+                for (auto& o : bots) {
+                    if (&o == &b || o.state != State::Joined) continue;
+                    for (size_t k = 0; k < o.entities.size(); k++) {
+                        if (!expectInterest || mine.IsAdjacent(ZoneCoord::FromWorldPos(Vec3(o.x + o.ox[k], 0, o.z + o.oz[k]), KMP_ZONE_SIZE))) b.expected.insert(o.entities[k]);
+                    }
+                }
+            }
             rxPackets = rxBytes = txPackets = txBytes = posPkts = posRecords = 0; maxRecords = 0; loopGapMaxMs = 0;
         }
         if (now - lastFac >= std::chrono::seconds(2)) {

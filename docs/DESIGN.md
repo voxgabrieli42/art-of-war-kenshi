@@ -280,6 +280,28 @@ All in `strategic-server/src/sim.js`; players and AI use the same functions (`es
   `calibrated:false` until `BRIDGE_MAP` is set); the Windows branch of the C++ client; several game servers at once;
   spawning garrison NPCs in-game; player-approved recruiting; TLS (use a private network).
 
+### 10.7 The game-server module and map calibration (built and tested on Linux)
+- **Where the "plugin" lives:** in the Kenshi *dedicated server* (`KenshiMP.Server`), not the game client. The server already
+  sees every join, position, kill and chat line, runs as an ordinary process I can build and drive with bots here, and is the
+  one place a cheating client cannot skip. `loadtest/patches/linux-loadtest.patch` hooks it behind `-DAOW_BRIDGE` (off by default).
+- **`aow_game_bridge.hpp`:** a threaded client so the 20 Hz game loop never blocks on the network (60,000 queued calls cost
+  under half a second with nothing listening; the queue is bounded; `stop()` returns promptly). It reconnects with backoff,
+  resumes from the last `seq` and `epoch`, and re-announces online players.
+- **`/aow` chat commands** (`aow_chat.hpp`): ordinary game chat becomes the control surface: found a nation, join, set laws, run a
+  court, raise and march armies, ask your status. Replies and territory notices come back as private system messages;
+  commands are never broadcast to other players.
+- **Verified end to end** (`loadtest/tools/e2e-bridge.sh`, 21 checks): bots drive the patched game server, which talks to a real
+  strategic server. Includes a real outage: the strategic server is killed mid-run and restarted; the game server never stalls,
+  no player is dropped, the bridge reconnects and resynchronises from a fresh snapshot, and every player is re-announced.
+  (My first version of that test was vacuous: it killed a subshell and left the real server running. It now proves the port was freed.)
+- **Map calibration:** the bridge records where players really go; `tools/calibrate-map.js` turns that into bounds (ignoring the
+  most extreme 0.5% so a teleport cannot stretch the map), reports coverage and whether the current map is too small in each
+  direction, and applies the result to the running server and its saved config. The built-in default (+/-147,456) is an
+  **unverified candidate** from a community post and stays flagged uncalibrated until measured.
+- **Known limits:** player ids derive from display names (anyone can claim a name until real account ids exist); nations are sent
+  as faction ids with no mapping to real Kenshi factions yet; jail only notifies; garrison NPCs are not spawned; nothing here has
+  run inside a real Kenshi client.
+
 ## 11. Findings from reading KenshiMP.Server (R2; NerChyS_Kenshi_mp, MIT)
 Read-only review of source; nothing built or run. Line refs are to `KenshiMP.Server/server.cpp`.
 - **Protocol:** ENet, 3 channels (reliable ordered / reliable unordered / unreliable sequenced),
@@ -366,9 +388,75 @@ Follow-up experiments on the 104-bot test (35 s runs; server variants built with
   the bandwidth cap by sending reliably and collapses around 100 peers, or it respects the cap and delivers
   ~20% of updates. The fix has to reduce data (interest management by zone, delta/quantized updates, lower
   rate for distant entities), not just change packet flags.
-- **Not tested:** chunking with the bandwidth cap lifted. I started that experiment and stopped; the
-  `UP` build option for it is not in the Makefile. `patches/linux-loadtest.patch` is current for the
-  changes that are in the tree.
+- **Follow-up done:** the chunked, interest-managed and uncapped variants were compared properly in section 11.2.
+
+### 11.2 Controlled comparison for ~104 players (loopback, 2026-11-15)
+Raw rows: `loadtest/results/bandwidth-2026-11-15.jsonl`. Reproduce: `loadtest/tools/build-variants.sh` then
+`loadtest/tools/bandwidth-experiment.sh` (about 20 minutes).
+
+**Variants** (each built into its own directory so no flag leaks): `base` is the upstream behaviour; `chunk` sends each
+client's updates in packets that fit one datagram (<= 44 records); `-unl` removes the 2 MB/s upstream cap; `interest` adds
+zone filtering (a client hears only about its own zone and the 8 around it). **Layouts:** `clusters` = 8 isolated bases
+(a client needs ~36 entities), `spread` = overlapping territories (~133), `hub` = all 104 players in one place (~309).
+104 bots, 3 entities each, 20 Hz, 26 s per run, steady state measured over seconds 10-24.
+
+**Metrics.** *Delivered* is the share of the position updates a client should receive that actually arrived, judged against
+what the layout implies (every entity in its 3x3 zone neighbourhood at 20 Hz), not against what the server chose to send.
+*Wasted* is the share of received data about entities outside that neighbourhood.
+
+| layout (entities a client needs) | variant | players kept | delivered | wasted | per-client KB/s | server upload MB/s | RTT | server CPU |
+|---|---|---|---|---|---|---|---|---|
+| clusters (~36) | base | 100/104 | 69% | 88% | 120 | 11.7 | 45 ms | 28% |
+| clusters (~36) | chunk | 104/104 | 14% | 88% | 24 | 2.4 | 11 ms | 19% |
+| clusters (~36) | chunk-unl | 104/104 | 99% | 88% | 170 | 17.2 | 10 ms | 35% |
+| clusters (~36) | **interest** | 104/104 | **97%** | 0% | 20 | **2.0** | 10 ms | **10%** |
+| clusters (~36) | interest-unl | 104/104 | 99% | 0% | 20 | 2.0 | 11 ms | 10% |
+| spread (~133) | base | 102/104 | 67% | 58% | 117 | 11.7 | 42 ms | 29% |
+| spread (~133) | chunk | 104/104 | 14% | 56% | 24 | 2.4 | 12 ms | 17% |
+| spread (~133) | chunk-unl | 104/104 | 99% | 57% | 170 | 17.2 | 11 ms | 38% |
+| spread (~133) | interest | 104/104 | 28% | 0% | 21 | 2.1 | 11 ms | 13% |
+| spread (~133) | interest-unl | 104/104 | 98% | 1% | 74 | 7.5 | 11 ms | 19% |
+| hub (~309) | base | 102/104 | 68% | 1% | 117 | 11.6 | 41 ms | 28% |
+| hub (~309) | chunk | 104/104 | 11% | 0% | 19 | 1.9 | 11 ms | 17% |
+| hub (~309) | chunk-unl | 104/104 | 99% | 0% | 169 | 17.2 | 11 ms | 35% |
+| hub (~309) | interest | 104/104 | 11% | 0% | 19 | 1.9 | 11 ms | 17% |
+| hub (~309) | interest-unl | 104/104 | 99% | 0% | 169 | 17.2 | 10 ms | 36% |
+
+**What the numbers say.**
+1. **The upstream behaviour fails twice over.** It drops 2-4 of 104 players and delivers only ~67-69% of what clients need,
+   at 41-45 ms RTT. Oversized position packets go out as reliable fragments (drops and latency), and each packet is
+   truncated at 255 entities.
+2. **Chunking fixes the drops and the latency** (0 drops, ~11 ms) **but exposes the cap**: with the 2 MB/s upstream limit
+   in force only 11-14% of the needed updates arrive. The cap is the real ceiling.
+3. **Lifting the cap alone is not a fix.** It restores ~99% delivery but costs 17.2 MB/s of upload in every layout, and in the
+   clustered layout 88% of that is data clients did not need.
+4. **Interest management is what makes ~100 players feasible, when players spread out.** In the clustered layout it delivers 97%
+   at 2.0 MB/s (inside the cap) and cuts server CPU from 35% to 10%. Overlapping territories need 7.5 MB/s, which the stock cap
+   blocks (28% delivered) and an uncapped server carries (98%).
+5. **When everyone gathers, nothing in this experiment helps:** the hub needs 17.2 MB/s whatever the filtering, because every entity
+   is at distance zero. Only per-client budgets (adaptive update rates by crowding, smaller or delta-compressed records) can
+   help there; the `interest_policy.h` hook exists for exactly that.
+6. **The cap in one number:** an update is 28 bytes, so 2 MB/s is about 3,700 entity-views per second across all clients, which is
+   **about 36 entities in view per client at 104 players**. Scalability is set by how many entities each client needs, not by
+   the player count; real squads larger than 3 shrink the number of players one server can carry accordingly.
+7. **Server CPU never limited anything** (10-38% of one core), so the ceiling is network and design, not compute.
+
+**Caveats, so these are not over-read.** Loopback only: no real latency, jitter or packet loss, and real uplinks are slower.
+One run per cell, so there is no variance estimate; rows limited by the cap wobble by a few points (the same configuration
+measured 10.8% and 13.5% in two runs). Bots only walk, with no combat, building or inventory traffic, and the real cost at
+100 players also includes Kenshi clients simulating and drawing the entities received. The host was shared (a neighbouring game
+server used about 22% of a core). The delivered metric assumes a client needs its 3x3 zone neighbourhood at full rate, which is
+a design choice, not a measurement of what players need.
+
+**A shutdown bug found on the way.** The stock server's signal handler logs through spdlog, which is unsafe inside a signal
+handler: if the signal lands while the main thread is logging (as 104 players disconnect), the process can deadlock on the
+logger's lock. My first experiment script hit this and hung for 16 minutes. The patched copy's handler now only sets an atomic flag.
+
+**Recommendation.** Chunk the position packets (fits the datagram, no drops, no 255 cap) and turn on interest management; set
+the upstream cap from a deliberate bandwidth budget instead of leaving the 16-player default (2 MB/s carries about 3,700
+entity-views per second in total, so about 3,700 divided by the number of players, per client); and design crowd handling (per-client update
+budgets and compression) before promising a 100-player hub such as a shared city.
+
 
 ## 12. Idea log (append below)
 -

@@ -110,10 +110,33 @@ players: a sleeping ruler's nation takes reduced damage and cannot lose its capi
 
 ## Coordinates and calibration
 
-The strategic map is abstract (1000 x 1000). The bridge converts using bounds in **Kenshi units**:
-`BRIDGE_MAP=minX,maxX,minZ,maxZ`. Until set, defaults of ±100,000 are used and `map.calibrated` is `false`
-(the dashboard says so). To calibrate: stand at the far west, east, north and south edges of the playable
-world in-game, note the coordinates, and set the four numbers. Territory notices are only meaningful after that.
+The strategic map is abstract (1000 x 1000). The bridge converts using bounds in **Kenshi units** on the ground plane
+(`x` and `z`; `y` is height). Until you measure them it uses a **candidate** and says so (`map.calibrated:false`, also
+shown in the dashboard):
+
+- **Candidate:** x and z from -147,456 to +147,456. Source: one Steam community post puts the map's corner at
+  (-147456, -147456) and says the units are tenths of a metre, about 29.5 km a side. **No developer source confirms this**,
+  so treat it as a hypothesis the next steps will test.
+
+**Calibrating from real play (nobody needs to type coordinates):**
+
+1. Run the game server with the bridge connected. The bridge records every position it is sent.
+2. Have one or more players travel to the far edges and corners of the playable world and roam widely. More samples
+   and more distinct areas make a better answer; there must be at least 200 samples.
+3. From `strategic-server/`, run `node tools/calibrate-map.js`. It reports the observed extent (ignoring the most extreme
+   0.5% of samples, so one glitchy teleport cannot stretch the map, plus a 3% margin), how much of that area was actually
+   visited, warnings, and whether the **current map is too small** (players went beyond it) or how much of it they used.
+4. When it looks right, `node tools/calibrate-map.js --apply`. The new bounds are pushed to every connected game
+   server (a `map` message and a fresh `snapshot`) and saved in `data/bridge-map.json`, so they survive restarts.
+   `BRIDGE_MAP=minX,maxX,minZ,maxZ` in the environment overrides the saved file.
+
+Other forms: `--set minX,maxX,minZ,maxZ` applies explicit bounds; `--points "x,z;x,z;..."` suggests bounds offline from
+coordinates you wrote down; `--url` points at a dashboard other than `http://127.0.0.1:4040`; `--force` applies despite low coverage.
+
+Things to keep in mind: the suggestion is the area players *reached*, which may be smaller than the whole map (oceans,
+walls); places outside it still resolve to their nearest place, so this is safe but less precise there. The Kenshi wiki
+describes a 64 x 64 grid of zone tiles; if that is right, a world of about 295,000 units would give tiles of about 4,600
+units, a useful cross-check once you have measured the extent (unconfirmed).
 
 ## Wiring the plugin (suggested, from reading the KenshiMP sources)
 
@@ -136,6 +159,69 @@ world in-game, note the coordinates, and set the four numbers. Territory notices
 
 The sync layer's own limits are described in `docs/DESIGN.md` section 11; they apply to anything this plugin adds.
 
+## The game-server module (built and tested on Linux)
+
+`strategic-server/clients/cpp/aow_game_bridge.hpp` is the part a game server embeds. All its network work runs on a
+private thread, so **the game loop never blocks on the bridge**: with nothing listening, 60,000 uplink calls cost the
+loop under half a second, the outgoing queue is bounded, and `stop()` returns promptly. It reconnects with backoff
+(1 s doubling to 30 s), resumes from the last `seq` and `epoch`, and re-announces every online player after a reconnect.
+
+```cpp
+aow::GameBridge bridge({ .host = "127.0.0.1", .port = 4042, .gameId = "kenshimp-1", .keyHex = key });
+bridge.start();
+bridge.playerJoin(uid, name, x, z);  bridge.position(uid, x, z);  bridge.kill(killerUid, victimUid);
+bridge.request({{"t","player_state"},{"uid",uid}}, [](const aow::json& reply) { /* runs inside drain() */ });
+bridge.drain([&](const aow::json& m) { /* once per tick: relations, territory_enter, jail, world_event, ... */ });
+```
+
+`aow_chat.hpp` turns chat such as `/aow law theft jail` into bridge requests and the answers into readable lines.
+Players can rule a nation from ordinary game chat; no new UI is needed.
+
+| Chat command | Effect |
+|---|---|
+| `/aow status` | Who you are in the war layer: faction, rank, justice, jail |
+| `/aow found <name>` | Found a nation on the nearest unclaimed land and rule it |
+| `/aow join <factionId>` / `/aow leave` | Join a non-player nation as a member / leave |
+| `/aow law <offence> <none\|fine\|jail\|banish>` | Rewrite a law (rulers only) |
+| `/aow job <id> <job>`, `fire <id>`, `jail <id> [days]`, `expel <id>` | Run your court |
+| `/aow promote <id> <rank> [site]`, `demote <id> <rank>` | Staff the realm |
+| `/aow build <site> <building>`, `raise <site> [troops]`, `march <army> <site>`, `retreat <army>`, `disband <army>` | Command works and armies |
+
+### The patched dedicated server
+
+`loadtest/patches/linux-loadtest.patch` hooks the KenshiMP dedicated server, all behind `-DAOW_BRIDGE` (off by default,
+and with the flag off the server behaves as stock):
+
+| Server event | Bridge |
+|---|---|
+| handshake accepted / peer disconnects | `player_join` / `player_leave` |
+| position updates | `position` (batched; x and z are the ground plane, y is height) |
+| `C2S_CombatDeath` | `kill` (victim and killer resolved from their entities' owners) |
+| chat starting with `/aow` | parsed and answered privately; **never broadcast** |
+| downlink `relations` | `S2C_FactionRelation` broadcast (-100 war, +100 allied, +50 vassal, 0 otherwise) |
+| downlink `territory_enter`, `jail`, `release` | a private system message to that player |
+| downlink `world_event` (war, conquest, upheaval, diplomacy) | `[World] ...` system message, rate limited to ~1 per second |
+
+Build and run it:
+```
+cd loadtest && tools/fetch-vendor.sh && make V=aow AOW=1 bin/kenshimp-server-aow
+AOW_BRIDGE_KEYFILE=../strategic-server/data/bridge.key AOW_BRIDGE_PORT=4042 AOW_GAME_ID=kenshimp-1 \
+  bin/kenshimp-server-aow server.json
+```
+Without `AOW_BRIDGE_KEYFILE` the bridge stays off. `AOW_BRIDGE_HOST` defaults to `127.0.0.1`.
+
+`loadtest/tools/e2e-bridge.sh` is the end-to-end test: bots drive the patched game server, which talks to a real strategic
+server. It checks founding, joining, refusal of an unauthorised law change, unknown-command handling, territory notices,
+that commands are not leaked into public chat, and a **resilience scenario**: the strategic server is killed mid-run and
+restarted. Result: the game server never stalls, no player is dropped, the bridge logs `connection lost`, reconnects,
+resynchronises from a fresh snapshot (the restart changed the epoch), and every player is re-announced online.
+
+**Limits you should know about.** The player id is derived from the display name, which any player can choose: until real
+account ids (such as Steam ids) are available, anyone could claim another player's account name. Strategic nation ids are sent
+as KenshiMP faction ids, so the game still needs a table mapping them to real Kenshi factions. `jail` only notifies; moving
+the player to a cell is not implemented. `army` messages are ignored (no garrison NPCs are spawned). None of this has run inside
+a real Kenshi client; the stock KenshiMP server stands in for the game.
+
 ## Security model
 
 - The bridge accepts only holders of the shared key. Binding to `127.0.0.1` (the default) exposes nothing;
@@ -154,5 +240,6 @@ The sync layer's own limits are described in `docs/DESIGN.md` section 11; they a
 
 ## Not done yet
 
-The Kenshi plugin itself; calibration against the real map; spawning garrison NPCs in-game; a way for a
-player-led nation to approve recruits; several game servers sharing one world; TLS (use a private network instead).
+Calibration against the real map (see the calibration section); real account ids instead of name-derived ones; mapping strategic
+nations to Kenshi factions; moving jailed players and spawning garrison NPCs in-game; a way for a player-led nation to approve
+recruits; several game servers sharing one world; TLS (use a private network instead).

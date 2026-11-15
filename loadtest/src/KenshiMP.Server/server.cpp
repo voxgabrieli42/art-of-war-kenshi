@@ -1,4 +1,5 @@
 #include "server.h"
+#include "interest_policy.h"
 #include "authority_validator.h"
 #include <spdlog/spdlog.h>
 #include <algorithm>
@@ -106,11 +107,17 @@ bool GameServer::Start(const ServerConfig& config) {
 
     // Connect to master server for server browser registration
     ConnectToMaster();
+#ifdef AOW_BRIDGE
+    AowStart(config);
+#endif
 
     return true;
 }
 
 void GameServer::Stop() {
+#ifdef AOW_BRIDGE
+    m_aow.reset(); // stops the bridge thread before anything it points at goes away
+#endif
     // Deregister from master server
     SendMasterDeregister();
     if (m_masterPeer) {
@@ -155,6 +162,9 @@ void GameServer::Update(float deltaTime) {
     std::lock_guard lock(m_mutex);
     m_serverTick++;
     m_uptime += deltaTime;
+#ifdef AOW_BRIDGE
+    AowTick(deltaTime);
+#endif
 
     // Pump ENet events
     ENetEvent event;
@@ -270,6 +280,9 @@ void GameServer::HandleDisconnect(ENetPeer* peer) {
     ConnectedPlayer* player = GetPlayer(peer);
     if (player) {
         spdlog::info("GameServer: Player '{}' (ID: {}) disconnected", player->name, player->id);
+#ifdef AOW_BRIDGE
+        AowLeave(*player);
+#endif
 
         // Preserve entities for reconnection — mark them as unowned and record
         // the player→entity mapping so the player can reclaim them later.
@@ -623,6 +636,9 @@ void GameServer::HandleHandshake(ENetPeer* peer, PacketReader& reader) {
 
     peer->data = reinterpret_cast<void*>(static_cast<uintptr_t>(id));
     m_players[id] = player;
+#ifdef AOW_BRIDGE
+    AowJoin(player);
+#endif
 
     // Reconnect: if this player name matches a saved record, reclaim their entities
     auto savedIt = m_savedPlayers.find(sanitizedName);
@@ -866,6 +882,9 @@ void GameServer::HandlePositionUpdate(ConnectedPlayer& player, PacketReader& rea
                 player.position = Vec3(pos.posX, pos.posY, pos.posZ);
                 player.zone = ZoneCoord::FromWorldPos(player.position);
                 playerPosUpdated = true;
+#ifdef AOW_BRIDGE
+                if (m_aow) m_aow->position(AowUid(player.name), pos.posX, pos.posZ); // x and z are the ground plane; y is height
+#endif
             }
         }
     }
@@ -973,6 +992,9 @@ void GameServer::HandleChatMessage(ConnectedPlayer& player, PacketReader& reader
     std::string message;
     if (!reader.ReadString(message)) return;
     if (message.empty()) return;
+#ifdef AOW_BRIDGE
+    if (AowChat(player, message)) return; // /aow commands go to the strategic server, not to other players
+#endif
 
     if (message[0] != '\x01')  // \x01-prefixed = hidden data (appearance sync)
     spdlog::info("[Chat] {}: {}", player.name, message);
@@ -1051,8 +1073,28 @@ void GameServer::BroadcastPositions() {
     constexpr size_t kChunk = 44;
     for (auto& [playerId, player] : m_players) {
         std::vector<const ServerEntity*> nearby;
+#if defined(KMP_INTEREST_LOD)
+        int lodInView = 0;   // this client's crowd: how many entities lie within the scan radius
+        for (auto& [eid, e] : m_entities) {
+            if (e.owner == playerId) continue;
+            if (std::max(std::abs(player.zone.x - e.zone.x), std::abs(player.zone.y - e.zone.y)) <= kLodScanRadius) lodInView++;
+        }
+#endif
         for (auto& [entityId, entity] : m_entities) {
             if (entity.owner == playerId) continue;
+#if defined(KMP_INTEREST_LOD)
+            // Interest management with level of detail: how often a client hears about an entity depends on how many
+            // zones away it is (see interest_policy.h). Entities are staggered by id so one tick is not a spike.
+            {
+                const int zd = std::max(std::abs(player.zone.x - entity.zone.x), std::abs(player.zone.y - entity.zone.y));
+                const int period = zd > kLodScanRadius ? 0 : UpdatePeriodTicks(zd, entity.moveSpeed > 0, lodInView);
+                if (period <= 0 || (m_serverTick + entity.id) % static_cast<uint32_t>(period) != 0) continue;
+            }
+#elif defined(KMP_INTEREST)
+            // Interest management (the upstream design, disabled there): a client only hears about entities in its own
+            // zone and the eight around it.
+            if (!player.zone.IsAdjacent(entity.zone)) continue;
+#endif
             nearby.push_back(&entity);
         }
         for (size_t off = 0; off < nearby.size(); off += kChunk) {
@@ -2018,6 +2060,12 @@ void GameServer::HandleCombatDeath(ConnectedPlayer& player, PacketReader& reader
 
     // Mark entity as dead on the server so future attacks are rejected
     it->second.alive = false;
+#ifdef AOW_BRIDGE
+    if (m_aow) {
+        auto uidOf = [&](EntityID e) -> std::string { auto x = m_entities.find(e); if (x == m_entities.end()) return ""; auto p = m_players.find(x->second.owner); return p == m_players.end() ? "" : AowUid(p->second.name); };
+        m_aow->kill(uidOf(msg.killerId), uidOf(msg.entityId));
+    }
+#endif
 
     spdlog::info("GameServer: Player '{}' reports entity {} death (killer={}, reporter={})",
                  player.name, msg.entityId, msg.killerId,
@@ -2544,5 +2592,74 @@ int GameServer::GetConnectedPlayerCount() const {
     }
     return count;
 }
+
+#ifdef AOW_BRIDGE
+// ── Art Of War bridge (strategic server) ──
+void GameServer::AowStart(const ServerConfig& config) {
+    const char* keyFile = std::getenv("AOW_BRIDGE_KEYFILE");
+    if (!keyFile || !*keyFile) { spdlog::info("AOW bridge: disabled (set AOW_BRIDGE_KEYFILE to the strategic server's data/bridge.key to enable)"); return; }
+    std::ifstream f(keyFile); std::string key;
+    if (!(f >> key) || key.size() != 64) { spdlog::error("AOW bridge: '{}' must hold the 64-character hex key; bridge disabled", keyFile); return; }
+    aow::GameBridgeConfig c; c.keyHex = key;
+    if (const char* h = std::getenv("AOW_BRIDGE_HOST")) c.host = h;
+    if (const char* p = std::getenv("AOW_BRIDGE_PORT")) c.port = std::atoi(p);
+    c.gameId = std::getenv("AOW_GAME_ID") ? std::getenv("AOW_GAME_ID") : "kenshimp-" + std::to_string(config.port);
+    m_aow = std::make_unique<aow::GameBridge>(c); m_aow->start();
+    spdlog::info("AOW bridge: connecting to {}:{} as '{}'", c.host, c.port, c.gameId);
+}
+
+void GameServer::AowJoin(const ConnectedPlayer& p) {
+    if (!m_aow) return;
+    const std::string uid = AowUid(p.name); m_aowPlayers[uid] = p.id;
+    m_aow->playerJoin(uid, p.name, p.position.x, p.position.z);
+}
+
+void GameServer::AowLeave(const ConnectedPlayer& p) {
+    if (!m_aow) return;
+    const std::string uid = AowUid(p.name); m_aow->playerLeave(uid); m_aowPlayers.erase(uid);
+}
+
+void GameServer::AowSystemTo(PlayerID id, const std::string& text) {
+    PacketWriter w; w.WriteHeader(MessageType::S2C_SystemMessage); w.WriteU32(0); w.WriteString(text);
+    SendTo(id, w.Data(), w.Size(), KMP_CHANNEL_RELIABLE_ORDERED, ENET_PACKET_FLAG_RELIABLE);
+}
+
+bool GameServer::AowChat(ConnectedPlayer& player, const std::string& text) {
+    aow::ChatCommand cmd = aow::parseChat(text, AowUid(player.name), player.position.x, player.position.z);
+    if (!cmd.isCommand) return false;
+    if (!m_aow) { AowSystemTo(player.id, "The war layer is not connected to this server."); return true; }
+    if (!cmd.reply.empty()) { size_t s = 0; while (s <= cmd.reply.size()) { size_t e = cmd.reply.find('\n', s); if (e == std::string::npos) e = cmd.reply.size(); if (e > s) AowSystemTo(player.id, cmd.reply.substr(s, e - s)); s = e + 1; } }
+    if (!cmd.request.is_null()) { const PlayerID pid = player.id; m_aow->request(cmd.request, [this, pid](const aow::json& m) { AowSystemTo(pid, aow::describeReply(m)); }); }
+    return true;
+}
+
+void GameServer::AowTick(float dt) {
+    if (!m_aow) return;
+    m_aowChatBudget = std::min(3.f, m_aowChatBudget + dt);   // about one world-event line per second, in bursts of up to three
+    m_aow->drain([&](const aow::json& m) {
+        const std::string t = m.value("t", "");
+        auto playerOf = [&](const aow::json& msg) -> PlayerID { auto it = m_aowPlayers.find(msg.value("uid", "")); return it == m_aowPlayers.end() ? 0 : it->second; };
+        if (t == "_connected") spdlog::info("AOW bridge: connected (day {}{})", m.value("day", 0), m.value("gap", false) ? ", resynchronised from a fresh snapshot" : "");
+        else if (t == "_disconnected") spdlog::warn("AOW bridge: connection lost; retrying");
+        else if (t == "_error") spdlog::warn("AOW bridge: {}", m.value("message", "error"));
+        else if (t == "snapshot") spdlog::info("AOW bridge: world snapshot: {} places, {} nations", m["sites"].size(), m["factions"].size());
+        else if (t == "relations") {
+            // The strategic nation ids are sent as the faction ids; mapping them to Kenshi's own factions is up to the game-side plugin.
+            const std::string st = m.value("status", "neutral");
+            MsgFactionRelation fr{}; fr.factionIdA = m.value("a", 0); fr.factionIdB = m.value("b", 0);
+            fr.relation = st == "war" ? -100.f : st == "allied" ? 100.f : st == "vassal" ? 50.f : 0.f; fr.causerEntityId = 0;
+            PacketWriter w; w.WriteHeader(MessageType::S2C_FactionRelation); w.WriteRaw(&fr, sizeof(fr));
+            Broadcast(w.Data(), w.Size(), KMP_CHANNEL_RELIABLE_ORDERED, ENET_PACKET_FLAG_RELIABLE);
+        }
+        else if (t == "territory_enter") { if (PlayerID id = playerOf(m)) AowSystemTo(id, aow::describeTerritory(m)); }
+        else if (t == "jail") { if (PlayerID id = playerOf(m)) AowSystemTo(id, "You have been jailed for " + m.value("offence", "an offence") + " until day " + std::to_string(m.value("until", 0)) + "."); }
+        else if (t == "release") { if (PlayerID id = playerOf(m)) AowSystemTo(id, "You have been released from jail."); }
+        else if (t == "world_event") {
+            const std::string cat = m.value("category", "");
+            if ((cat == "war" || cat == "conquest" || cat == "upheaval" || cat == "diplomacy") && m_aowChatBudget >= 1.f) { m_aowChatBudget -= 1.f; BroadcastSystemMessage("[World] " + m.value("text", "")); }
+        }
+    });
+}
+#endif
 
 } // namespace kmp

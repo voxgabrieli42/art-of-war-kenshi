@@ -11,6 +11,14 @@
 #include <mutex>
 #include <vector>
 #include <atomic>
+#ifdef AOW_BRIDGE
+#include "aow_game_bridge.hpp"
+#include "aow_chat.hpp"
+#include <cctype>
+#include <cstdlib>
+#include <fstream>
+#include <memory>
+#endif
 
 namespace kmp {
 
@@ -140,6 +148,20 @@ private:
     // Query handler (responds without handshake for server browser)
     void HandleServerQuery(ENetPeer* peer, PacketReader& reader);
 
+#ifdef AOW_BRIDGE
+    // Art Of War bridge: reports players to the strategic server and applies what it says back. See docs/BRIDGE.md.
+    std::unique_ptr<aow::GameBridge> m_aow;
+    std::unordered_map<std::string, PlayerID> m_aowPlayers;   // bridge uid -> player id
+    float m_aowChatBudget = 0.f;                              // limits world-event chatter in the chat window
+    // The bridge id of a player. NOTE: derived from the display name, which anyone can choose: a placeholder until real account ids (e.g. Steam) are available.
+    static std::string AowUid(const std::string& name) { std::string u = "kmp:"; for (char c : name) u += (std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.' || c == ':' || c == '-') ? c : '_'; return u.substr(0, 64); }
+    void AowStart(const ServerConfig& config);
+    void AowTick(float dt);
+    void AowJoin(const ConnectedPlayer& p);
+    void AowLeave(const ConnectedPlayer& p);
+    bool AowChat(ConnectedPlayer& player, const std::string& text);
+    void AowSystemTo(PlayerID id, const std::string& text);
+#endif
     ENetHost* m_host = nullptr;
     ServerConfig m_config;
     std::unordered_map<PlayerID, ConnectedPlayer> m_players;

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createWorld, step, snapshot, courtOf, issueOrder } from './sim.js';
 import { saveToFile, loadFromFile } from './persist.js';
-import { Bridge, loadOrCreateKey, markEveryoneOffline, parseMap, DEFAULT_MAP } from './bridge.js';
+import { Bridge, loadOrCreateKey, markEveryoneOffline, parseMap, normalizeMap, suggestMap, DEFAULT_MAP } from './bridge.js';
 import { startBridgeServer } from './bridge-tcp.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -32,7 +32,13 @@ const BRIDGE_HOST = process.env.BRIDGE_HOST || '127.0.0.1', BRIDGE_PORT = Number
 let bridge = null;
 if (process.env.BRIDGE !== '0') {
   const keyFile = path.join(path.dirname(SAVE_FILE), 'bridge.key');
-  bridge = new Bridge({ getWorld: () => world, key: loadOrCreateKey(keyFile), map: process.env.BRIDGE_MAP ? parseMap(process.env.BRIDGE_MAP) : DEFAULT_MAP });
+  // The map bounds: BRIDGE_MAP wins; otherwise a map applied earlier through tools/calibrate-map.js; otherwise the uncalibrated candidate.
+  const mapFile = path.join(path.dirname(SAVE_FILE), 'bridge-map.json');
+  let map = DEFAULT_MAP;
+  if (process.env.BRIDGE_MAP) map = parseMap(process.env.BRIDGE_MAP);
+  else if (fs.existsSync(mapFile)) { try { map = normalizeMap(JSON.parse(fs.readFileSync(mapFile, 'utf8'))); } catch (e) { console.error(`ignoring ${mapFile}: ${e.message}`); } }
+  bridge = new Bridge({ getWorld: () => world, key: loadOrCreateKey(keyFile), map });
+  bridge.mapFile = mapFile;
   startBridgeServer(bridge, { host: BRIDGE_HOST, port: BRIDGE_PORT }).on('listening', () => console.log(`bridge listening on ${BRIDGE_HOST}:${BRIDGE_PORT} (shared key: ${keyFile})`));
 }
 function save() {
@@ -83,6 +89,24 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if (req.method === 'GET' && url.pathname === '/') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); return res.end(html()); }
   if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, { meta: meta(), snapshot: snapshot(world), chronicles: chronicles() });
+  if (req.method === 'GET' && url.pathname === '/api/bridge') return json(res, 200, bridge ? { ...bridge.status(), host: BRIDGE_HOST, port: BRIDGE_PORT, map: bridge.map, suggestion: suggestMap(bridge.seen) } : { enabled: false });
+  if (req.method === 'POST' && url.pathname === '/api/bridge/map' && bridge) {
+    const origin = req.headers.origin;
+    if (origin && !LOCAL.test(new URL(origin).host)) { res.writeHead(403); return res.end('forbidden origin'); }
+    let body = ''; req.on('data', (d) => { body += d; if (body.length > 1024) req.destroy(); });
+    req.on('end', () => {
+      try {
+        const m = bridge.setMap(JSON.parse(body || '{}'));
+        fs.mkdirSync(path.dirname(bridge.mapFile), { recursive: true }); fs.writeFileSync(bridge.mapFile, JSON.stringify(m)); // survives a restart
+        json(res, 200, { ok: true, map: m });
+      } catch (e) { json(res, 400, { ok: false, error: e.message }); }
+    });
+    return;
+  }
+  if (req.method === 'GET' && url.pathname === '/api/accounts') {
+    const rows = [...(world.accounts?.values() ?? [])].map((a) => { const f = a.faction != null ? world.factions.get(a.faction) : null, m = f?.members.find((x) => x.id === a.member); return { uid: a.uid, name: a.name, online: !!a.online, faction: f ? { id: f.id, name: f.name } : null, rank: m?.rank ?? null, job: m?.job ?? null }; });
+    return json(res, 200, { accounts: rows });
+  }
   if (req.method === 'GET' && url.pathname === '/api/feed') return json(res, 200, { events: world.events.slice(-600) });
   if (req.method === 'GET' && url.pathname === '/api/chronicles') return json(res, 200, { chronicles: chronicles() });
   const m = url.pathname.match(/^\/api\/chronicle\/(\d+)$/);

@@ -14,8 +14,9 @@
 
 static std::atomic<bool> g_running{true};
 
-void SignalHandler(int signal) {
-    spdlog::info("Received signal {}, shutting down...", signal);
+// Only an atomic store is safe here. The stock handler logged through spdlog, which takes a lock: if the signal
+// arrived while the main thread was logging (e.g. as many players disconnected at once) the process deadlocked.
+void SignalHandler(int) {
     g_running = false;
 }
 

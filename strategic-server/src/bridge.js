@@ -12,16 +12,47 @@ export const PROTOCOL = 1;
 export const MAX_LINE = 64 * 1024;
 const BUFFER_SIZE = 5000;
 const HIDDEN = new Set(['intrigue', 'presence']); // secrets stay on the strategic side (fog of war)
-// Placeholder world bounds in Kenshi units: they MUST be calibrated against the real game map.
-export const DEFAULT_MAP = { minX: -100000, maxX: 100000, minZ: -100000, maxZ: 100000, calibrated: false };
+// A CANDIDATE for the world bounds in Kenshi units, from one community report (a Steam post puts the map corner at
+// -147456,-147456, units of 1/10 m): UNVERIFIED. It stays flagged uncalibrated until measured with tools/calibrate-map.js.
+export const DEFAULT_MAP = { minX: -147456, maxX: 147456, minZ: -147456, maxZ: 147456, calibrated: false };
 
-// "minX,maxX,minZ,maxZ" in Kenshi units, e.g. BRIDGE_MAP=-60000,60000,-45000,45000. Marks the map as calibrated.
+// Validates four bounds in Kenshi units and marks them calibrated. Throws a readable error otherwise.
+export function normalizeMap({ minX, maxX, minZ, maxZ }) {
+  const p = [minX, maxX, minZ, maxZ];
+  if (p.some((x) => typeof x !== 'number' || !Number.isFinite(x) || Math.abs(x) > 1e7)) throw new Error('map bounds must be four finite numbers: minX,maxX,minZ,maxZ');
+  if (minX >= maxX || minZ >= maxZ) throw new Error('map bounds need minX < maxX and minZ < maxZ');
+  return { minX, maxX, minZ, maxZ, calibrated: true };
+}
+// "minX,maxX,minZ,maxZ", e.g. BRIDGE_MAP=-60000,60000,-45000,45000
 export function parseMap(text) {
   const p = String(text).split(',').map((x) => Number(x.trim()));
-  if (p.length !== 4 || p.some((x) => !Number.isFinite(x) || Math.abs(x) > 1e7)) throw new Error('BRIDGE_MAP must be four numbers: minX,maxX,minZ,maxZ');
-  const [minX, maxX, minZ, maxZ] = p;
-  if (minX >= maxX || minZ >= maxZ) throw new Error('BRIDGE_MAP needs minX < maxX and minZ < maxZ');
-  return { minX, maxX, minZ, maxZ, calibrated: true };
+  if (p.length !== 4) throw new Error('BRIDGE_MAP must be four numbers: minX,maxX,minZ,maxZ');
+  try { return normalizeMap({ minX: p[0], maxX: p[1], minZ: p[2], maxZ: p[3] }); } catch (e) { throw new Error(`BRIDGE_MAP: ${e.message}`); }
+}
+
+// Suggest map bounds from observed player positions. Uses robust percentiles so one glitchy teleport cannot stretch
+// the map, then adds a margin. Returns null when there is not enough data to say anything useful.
+export function suggestMap(points, { margin = 0.03, minSamples = 200, trim = 0.005 } = {}) {
+  const xs = [], zs = [];
+  for (const p of points) if (p && Number.isFinite(p.x) && Number.isFinite(p.z) && Math.abs(p.x) < 1e7 && Math.abs(p.z) < 1e7) { xs.push(p.x); zs.push(p.z); }
+  if (xs.length < minSamples) return { ok: false, samples: xs.length, reason: `need at least ${minSamples} position samples, have ${xs.length}` };
+  xs.sort((a, b) => a - b); zs.sort((a, b) => a - b);
+  const q = (arr, f) => arr[Math.min(arr.length - 1, Math.max(0, Math.round(f * (arr.length - 1))))];
+  let minX = q(xs, trim), maxX = q(xs, 1 - trim), minZ = q(zs, trim), maxZ = q(zs, 1 - trim);
+  const padX = (maxX - minX) * margin, padZ = (maxZ - minZ) * margin;
+  minX -= padX; maxX += padX; minZ -= padZ; maxZ += padZ;
+  const round = (v) => Math.round(v / 100) * 100;
+  const map = { minX: round(minX), maxX: round(maxX), minZ: round(minZ), maxZ: round(maxZ) };
+  const warnings = [];
+  if (map.maxX - map.minX < 2000 || map.maxZ - map.minZ < 2000) warnings.push('the observed area is tiny: have players explored the whole world?');
+  const ratio = (map.maxX - map.minX) / Math.max(1, map.maxZ - map.minZ);
+  if (ratio > 4 || ratio < 0.25) warnings.push(`the area is very lopsided (width/height ${ratio.toFixed(1)}): is exploration only along one axis?`);
+  // How much of that box has actually been visited (16 x 16 cells): edges alone are not exploration.
+  const cells = new Set(); const cw = (map.maxX - map.minX) / 16, ch = (map.maxZ - map.minZ) / 16;
+  for (const p of points) if (p && Number.isFinite(p.x) && Number.isFinite(p.z)) { const cx = Math.floor((p.x - map.minX) / cw), cz = Math.floor((p.z - map.minZ) / ch); if (cx >= 0 && cx < 16 && cz >= 0 && cz < 16) cells.add(cx * 16 + cz); }
+  const coverage = cells.size / 256;
+  if (coverage < 0.05) warnings.push(`only ${(coverage * 100).toFixed(1)}% of the area has been visited: the bounds come from a few spots, so explore more before trusting them`);
+  return { ok: true, samples: xs.length, coverage: Number(coverage.toFixed(3)), map, env: `BRIDGE_MAP=${map.minX},${map.maxX},${map.minZ},${map.maxZ}`, warnings };
 }
 
 export class BridgeError extends Error { constructor(code, message) { super(message); this.code = code; } }
@@ -66,6 +97,7 @@ export class Bridge {
     this.getWorld = getWorld; this.key = key; this.map = map; this.now = now; this.maxSessions = maxSessions;
     this.sessions = new Set(); this.buffer = []; this.seq = 0; this.failures = new Map();
     this.lastWorld = null;
+    this.seen = []; this.seenAt = 0; // a ring of recent player positions, for map calibration
     this.epoch = crypto.randomBytes(8).toString('hex'); // names this numbering of messages; it changes on restart or when the world is replaced
   }
 
@@ -139,6 +171,8 @@ export class Bridge {
       ping: (s, m) => ({ t: 'pong', time: m.time ?? null }),
       ack: (s, m) => { if (Number.isInteger(m.seq)) s.acked = m.seq; },
       request_snapshot: (s, m, w) => { this.#direct(s, this.#snapshot(w)); return { sent: true }; },
+
+      player_state: (s, m, w) => ({ player: this.#state(w, this.#mine(w, s, m.uid)) }),
 
       player_join: (s, m, w) => {
         need(isUid(m.uid), 'bad_uid', 'uid must be 1-64 letters, digits or _.:-');
@@ -286,6 +320,7 @@ export class Bridge {
   }
   #locate(w, a, x, z, s) {
     a.pos = { x, z };
+    this.seen[this.seenAt++ % 6000] = { x, z };
     const site = this.siteAt(w, x, z);
     if (!site || a.site === site.id) return;
     a.site = site.id;
@@ -369,5 +404,15 @@ export class Bridge {
     }
   }
 
-  status() { return { sessions: [...this.sessions].filter((s) => s.authed).map((s) => ({ game: s.gameId, remote: s.remote })), seq: this.seq, buffered: this.buffer.length, calibrated: !!this.map.calibrated }; }
+  // Apply new bounds to a running bridge: connected game servers get the new map and a fresh snapshot.
+  setMap(m) {
+    this.map = normalizeMap(m);
+    const w = this.getWorld();
+    for (const a of w.accounts?.values() ?? []) a.site = null; // territory notices fire again under the new map
+    this.#emit({ t: 'map', map: this.map });
+    for (const s of this.sessions) if (s.authed) this.#direct(s, this.#snapshot(w));
+    return this.map;
+  }
+  extent() { return suggestMap(this.seen, { margin: 0, minSamples: 1 }); }
+  status() { return { samples: this.seen.length, sessions: [...this.sessions].filter((s) => s.authed).map((s) => ({ game: s.gameId, remote: s.remote })), seq: this.seq, buffered: this.buffer.length, calibrated: !!this.map.calibrated }; }
 }

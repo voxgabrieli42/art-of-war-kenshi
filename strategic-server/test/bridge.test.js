@@ -5,7 +5,7 @@ import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
 import { createWorld, run, step, declareWar, makePeace, placeBounty, recruitSpy, raiseArmy, disbandArmy, rulerOf } from '../src/sim.js';
-import { Bridge, BridgeError, cleanOrder, parseMap, proofFor, loadOrCreateKey, markEveryoneOffline, PROTOCOL } from '../src/bridge.js';
+import { Bridge, BridgeError, cleanOrder, parseMap, normalizeMap, suggestMap, proofFor, loadOrCreateKey, markEveryoneOffline, PROTOCOL } from '../src/bridge.js';
 import { startBridgeServer } from '../src/bridge-tcp.js';
 import { serialize, deserialize } from '../src/persist.js';
 
@@ -450,4 +450,57 @@ test('resume numbers from a previous server run or world are void: the game gets
   assert.notEqual(b3.epoch, e3); assert.equal(types(back, 'ready')[0].gap, true); assert.equal(types(back, 'snapshot')[0].sites.length, ref.w.sites.length);
   // Resuming with the right epoch and an up-to-date number needs no snapshot at all.
   const again = open(b3, 'r3', 'game3', { resume: b3.seq, epoch: b3.epoch }); assert.equal(types(again, 'ready')[0].gap, false); assert.equal(types(again, 'snapshot').length, 0);
+});
+
+test('players can ask where they stand', () => {
+  const { b, f1 } = setup(); const c = open(b, 'r1', 'game1');
+  ask(b, c, { t: 'player_join', uid: 'p1', name: 'Asker' });
+  assert.equal(ask(b, c, { t: 'player_state', uid: 'p1' }).player.faction, null);
+  ask(b, c, { t: 'join_faction', uid: 'p1', faction: f1.id });
+  const s = ask(b, c, { t: 'player_state', uid: 'p1' }).player; assert.equal(s.faction.id, f1.id); assert.equal(s.member.rank, 'member'); assert.ok(s.faction.laws.theft);
+  assert.equal(ask(b, c, { t: 'player_state', uid: 'stranger' }).code, 'unknown_player');
+});
+
+test('calibration: bounds are suggested from observed positions, ignoring outliers, and refuse to guess from too little', () => {
+  const rnd = (n) => { let a = 12345; return () => ((a = (a * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff) * n; };
+  const r = rnd(1); const pts = Array.from({ length: 2000 }, () => ({ x: -60000 + r() * 120000, z: -45000 + r() * 90000 }));
+  pts.push({ x: 9e6, z: -9e6 }, { x: 1e5, z: 1e5 }, { x: NaN, z: 0 }, null); // a glitchy teleport and junk
+  const s = suggestMap(pts, { margin: 0.02 });
+  assert.equal(s.ok, true); assert.equal(s.samples, 2002, 'junk is dropped but the one far-but-finite teleport stays in the sample');
+  assert.ok(Math.abs(s.map.minX + 61200) < 1500 && Math.abs(s.map.maxX - 61200) < 2500, `x bounds near ±61200, got ${s.map.minX}..${s.map.maxX}`);
+  assert.ok(Math.abs(s.map.minZ + 45900) < 1500 && Math.abs(s.map.maxZ - 45900) < 2500, `z bounds near ±45900, got ${s.map.minZ}..${s.map.maxZ}`);
+  assert.match(s.env, /^BRIDGE_MAP=-?\d+,-?\d+,-?\d+,-?\d+$/); assert.deepEqual(parseMap(s.env.split('=')[1]).minX, s.map.minX, 'the suggestion is a valid BRIDGE_MAP');
+  assert.equal(suggestMap(pts.slice(0, 50)).ok, false); assert.match(suggestMap([]).reason, /need at least/);
+  const tiny = suggestMap(Array.from({ length: 300 }, () => ({ x: r() * 100, z: r() * 100 }))); assert.ok(tiny.warnings.some((x) => /tiny/.test(x)));
+  const strip = suggestMap(Array.from({ length: 300 }, () => ({ x: r() * 90000, z: r() * 300 }))); assert.ok(strip.warnings.some((x) => /lopsided/.test(x)));
+});
+
+test('the bridge remembers where players have been, so the map can be calibrated from real play', () => {
+  const { b, w, f1 } = setup(); const c = open(b, 'r1', 'game1'); ask(b, c, { t: 'player_join', uid: 'p1', name: 'Walker' }); ask(b, c, { t: 'join_faction', uid: 'p1', faction: f1.id });
+  for (let batch = 0; batch < 3; batch++) b.receive(c.s, { t: 'positions', list: Array.from({ length: 100 }, (_, k) => { const i = batch * 100 + k; return { uid: 'p1', x: -50000 + i * 300, z: 20000 - i * 100 }; }) }); // batched, as a real plugin would send them
+  assert.equal(b.status().samples >= 300, true);
+  const e = b.extent(); assert.equal(e.ok, true); assert.ok(e.map.minX <= -49000 && e.map.maxX >= 39000);
+});
+
+test('new map bounds can be applied to a running bridge: game servers get the map and a fresh snapshot, and notices fire again', () => {
+  const { b, w, f1 } = setup(); const c = open(b, 'r1', 'game1');
+  ask(b, c, { t: 'player_join', uid: 'p1', name: 'Tester' }); ask(b, c, { t: 'join_faction', uid: 'p1', faction: f1.id });
+  const site = w.sites[3]; const here = b.toGame(w, site);
+  b.receive(c.s, { t: 'positions', list: [{ uid: 'p1', ...here }] }); const before = types(c, 'territory_enter').length; assert.ok(before >= 1);
+  b.receive(c.s, { t: 'positions', list: [{ uid: 'p1', ...here }] }); assert.equal(types(c, 'territory_enter').length, before, 'standing still sends nothing');
+  c.sent.length = 0; const m = b.setMap({ minX: 0, maxX: 2000, minZ: 0, maxZ: 2000 });
+  assert.equal(m.calibrated, true); assert.equal(b.status().calibrated, true);
+  assert.deepEqual(types(c, 'map').at(-1).map, m); assert.equal(types(c, 'snapshot').length, 1);
+  assert.deepEqual(types(c, 'snapshot')[0].sites[3], { id: 3, name: site.name, owner: site.owner, tier: site.tier, x: Math.round(site.x * 2), z: Math.round(site.y * 2) }, 'places are re-expressed in the new coordinates');
+  b.receive(c.s, { t: 'positions', list: [{ uid: 'p1', x: Math.round(site.x * 2), z: Math.round(site.y * 2) }] }); assert.equal(types(c, 'territory_enter').length, 1, 'territory notices fire again under the new map');
+  assert.throws(() => b.setMap({ minX: 5, maxX: 1, minZ: 0, maxZ: 1 }), /minX < maxX/); assert.throws(() => b.setMap({ minX: 'a', maxX: 1, minZ: 0, maxZ: 1 }), /finite/); assert.throws(() => normalizeMap({ minX: 0, maxX: 1e9, minZ: 0, maxZ: 1 }), /finite/);
+  assert.equal(b.map, m, 'a rejected map leaves the current one in place');
+});
+
+test('the candidate default map is flagged uncalibrated, and the coverage figure warns about a few-spots calibration', () => {
+  const { b } = setup(); assert.equal(b.map.calibrated, false); assert.equal(b.map.maxX, 147456);
+  const few = suggestMap([...Array.from({ length: 150 }, () => ({ x: -90000, z: -90000 })), ...Array.from({ length: 150 }, () => ({ x: 90000, z: 90000 }))]);
+  assert.equal(few.ok, true); assert.ok(few.coverage < 0.05, `two clusters cover almost none of the box (${few.coverage})`); assert.ok(few.warnings.some((x) => /visited/.test(x)));
+  let a = 7; const r = () => ((a = (a * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  const wide = suggestMap(Array.from({ length: 4000 }, () => ({ x: -100000 + r() * 200000, z: -100000 + r() * 200000 }))); assert.ok(wide.coverage > 0.9, `widespread play covers the box (${wide.coverage})`); assert.ok(!wide.warnings.some((x) => /visited/.test(x)));
 });
