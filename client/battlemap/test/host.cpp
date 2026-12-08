@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <initializer_list>
 #include <string>
@@ -111,7 +112,8 @@ static void kenshiLoop() { // what Kenshi does between frames
   static DWORD closeEditor = 0; if (closeEditor && GetTickCount() > closeEditor) { closeEditor = 0; g_editor = nullptr; std::puts("editor closed"); }
   const int o = g_manager.order; if (!o) return;
   std::printf("%s %s\n", o == 4 ? "NEW GAME" : o == 2 ? "LOAD" : "SAVE", g_manager.name2); std::fflush(stdout); g_manager.order = 0;
-  if (o == 1) { CreateDirectoryA("save", nullptr); const std::string d = std::string("save\\") + g_manager.name2; CreateDirectoryA(d.c_str(), nullptr); if (FILE* f = std::fopen((d + "\\quick.save").c_str(), "w")) std::fclose(f); return; }
+  if (o == 1) { CreateDirectoryA("save", nullptr); const std::string d = std::string("save\\") + g_manager.name2; if (std::error_code e; std::filesystem::exists(d + "\\platoon", e)) return; else if (std::filesystem::is_directory("world", e)) { std::filesystem::copy("world", d, std::filesystem::copy_options::recursive, e); return; } // a real saved game, when the test has one; it stays as the plugin left it
+    CreateDirectoryA(d.c_str(), nullptr); if (FILE* f = std::fopen((d + "\\quick.save").c_str(), "w")) std::fclose(f); return; }
   Sleep(700); g_king.title = nullptr; if (o == 4) { g_editor = &g_editor; closeEditor = GetTickCount() + 4000; }
 }
 

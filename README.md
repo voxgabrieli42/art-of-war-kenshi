@@ -14,8 +14,9 @@ The design lives in [`docs/DESIGN.md`](docs/DESIGN.md).
 | `client/linux/` | Packs and installs the community multiplayer client into a Linux (Steam/Proton) copy of Kenshi; see `docs/BRIDGE.md`. |
 | `client/windows/` | The same client as one installer for Windows. |
 | `client/battlemap/` | The Battle Map (F1 in the game): live front lines, events and faction power, commanding armies, governing a nation, and the screens that take a player who joins into the world; see `docs/BATTLEMAP.md`. |
+| `discord-bot/` | Crimson Caravan, the trade bot for a Discord channel; see `docs/TRADE.md`. |
 | `research/` | Read-only clones of the existing Kenshi multiplayer projects and tooling (third-party licences apply; see the design doc). |
-| `docs/` | The design document (`DESIGN.md`, with measured findings) and the game bridge protocol (`BRIDGE.md`). |
+| `docs/` | The design document (`DESIGN.md`, with measured findings) the game bridge protocol (`BRIDGE.md`), the in-game map (`BATTLEMAP.md`) and trade between players (`TRADE.md`). |
 
 ## Run it
 ```bash

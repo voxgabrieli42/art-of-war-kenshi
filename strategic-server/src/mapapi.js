@@ -136,9 +136,9 @@ export function query(w, pathname, q, opts = {}) {
 const PER_MINUTE = 600, MAX_STREAMS = 32;
 
 // What a refused request means in HTTP terms; anything else is a 409: the world does not allow it right now.
-const STATUS = { bad_key: 401, name_owned: 403, bad_name: 400, bad_request: 400, bad_choice: 400, no_character: 404, no_such_faction: 404 };
+const STATUS = { bad_key: 401, name_owned: 403, bad_name: 400, bad_request: 400, bad_choice: 400, no_character: 404, no_such_faction: 404, unknown: 404, no_cats: 409 };
 
-export function startMapServer({ getWorld, getOptions = () => ({}), players = null, host = '127.0.0.1', port = 4043, now = Date.now } = {}) {
+export function startMapServer({ getWorld, getOptions = () => ({}), players = null, caravan = null, host = '127.0.0.1', port = 4043, now = Date.now } = {}) {
   const hits = new Map(), streams = new Set();
   let cache = { world: null, body: '' };
   const send = (res, code, body, extra) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...extra }); res.end(typeof body === 'string' ? body : JSON.stringify(body)); };
@@ -160,13 +160,15 @@ export function startMapServer({ getWorld, getOptions = () => ({}), players = nu
       console.error('map api:', e); return send(res, 500, { error: 'internal error' }, limit);
     };
     const token = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.authorization ?? '')?.[1];
-    if (players && req.method === 'POST' && (req.url === '/v1/play' || req.url === '/v1/order')) { // the only requests that change anything: a player picks a character and a nation, or gives an order
-      const parts = []; let size = 0;
-      req.on('data', (d) => { size += d.length; if (size <= 4096) parts.push(d); });
+    const trades = caravan && req.url === '/v1/trade';
+    if (players && req.method === 'POST' && (req.url === '/v1/play' || req.url === '/v1/order' || trades)) { // the only requests that change anything: a player picks a character and a nation, gives an order, or trades
+      const parts = [], most = trades ? 1 << 20 : 4096; let size = 0; // the list of everything a character owns is long
+      req.on('data', (d) => { size += d.length; if (size <= most) parts.push(d); });
       req.on('end', () => {
         try {
-          if (size > 4096) throw new BadRequest('too long');
+          if (size > most) throw new BadRequest('too long');
           let body; try { body = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { throw new BadRequest('bad JSON'); }
+          if (trades) return send(res, 200, caravan.act(token, body), limit); // nothing of it is on the public map
           send(res, 200, req.url === '/v1/play' ? players.play(token, body) : players.order(token, body), limit); cache = { world: null, body: '' };
         } catch (e) { refuse(e); }
       });
@@ -177,6 +179,8 @@ export function startMapServer({ getWorld, getOptions = () => ({}), players = nu
       const url = new URL(req.url, 'http://map');
       if (players && url.pathname === '/v1/me') return send(res, 200, players.me(url.searchParams.get('name'), token), limit);
       if (players && url.pathname === '/v1/realm') return send(res, 200, players.realm(url.searchParams.get('name'), token), limit);
+      if (caravan && url.pathname === '/v1/trade') return send(res, 200, caravan.view(url.searchParams.get('name'), token), limit);
+      if (caravan && url.pathname === '/v1/goods') return send(res, 200, caravan.goods(url.searchParams.get('name'), token), limit);
       if (players && url.pathname === '/v1/season') return send(res, 200, players.season(), limit);
       if (url.pathname === '/v1/stream') {
         if (streams.size >= MAX_STREAMS) return send(res, 503, { error: 'too many streams' }, limit);

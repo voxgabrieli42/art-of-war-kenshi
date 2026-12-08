@@ -7,6 +7,8 @@ import { saveToFile, loadFromFile } from './persist.js';
 import { Bridge, loadOrCreateKey, markEveryoneOffline, parseMap, normalizeMap, suggestMap, DEFAULT_MAP, cleanOrder } from './bridge.js';
 import { startBridgeServer } from './bridge-tcp.js';
 import { startMapServer } from './mapapi.js';
+import { Caravan } from './caravan.js';
+import { botDoor } from './botdoor.js';
 import { Players, discordFrom, ensureSeason, carryPlayers, announceEnd, SEASON_DAYS } from './players.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -49,10 +51,13 @@ if (process.env.BRIDGE !== '0') {
   startBridgeServer(bridge, { host: BRIDGE_HOST, port: BRIDGE_PORT }).on('listening', () => console.log(`bridge listening on ${BRIDGE_HOST}:${BRIDGE_PORT} (shared key: ${keyFile})`));
 }
 const players = bridge ? new Players({ getWorld: () => world, bridge, discord: discordFrom(path.join(path.dirname(SAVE_FILE), 'discord.json')) }) : null;
+const caravan = players ? new Caravan({ getWorld: () => world, bridge, players, speed: () => (state.paused ? 0 : state.speed) }) : null;
+// Crimson Caravan's Discord bot (discord-bot/) comes in here, with its own key (data/bot.key).
+const bot = caravan ? botDoor({ caravan, getWorld: () => world, key: loadOrCreateKey(path.join(path.dirname(SAVE_FILE), 'bot.key')) }) : null;
 // The live map (/v1/...) that the in-game Battle Map reads. MAP_API=0 turns it off; MAP_HOST exposes it to players.
 if (process.env.MAP_API !== '0') {
   const host = process.env.MAP_HOST || '127.0.0.1', port = Number(process.env.MAP_PORT || 4043);
-  startMapServer({ getWorld: () => world, players, getOptions: () => ({ map: bridge?.map ?? null, speed: state.paused ? 0 : state.speed }), host, port })
+  startMapServer({ getWorld: () => world, players, caravan, getOptions: () => ({ map: bridge?.map ?? null, speed: state.paused ? 0 : state.speed }), host, port })
     .on('listening', () => console.log(`live map API on http://${host}:${port}/v1/map`))
     .on('error', (e) => console.error(`live map API unavailable: ${e.message}`)); // the war goes on without it
 }
@@ -116,6 +121,7 @@ const server = http.createServer((req, res) => {
   // Reject DNS-rebinding / cross-site requests: the page is meant to be opened on this host only.
   if (!LOCAL.test(req.headers.host || '')) { res.writeHead(403); return res.end('forbidden host'); }
   const url = new URL(req.url, 'http://localhost');
+  if (bot && url.pathname.startsWith('/api/caravan/')) return bot(req, res, url);
   if (req.method === 'GET' && url.pathname === '/') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); return res.end(html()); }
   if (req.method === 'GET' && url.pathname === '/api/state') return json(res, 200, { meta: meta(), snapshot: snapshot(world), chronicles: chronicles() });
   if (req.method === 'GET' && url.pathname === '/api/bridge') return json(res, 200, bridge ? { ...bridge.status(), host: BRIDGE_HOST, port: BRIDGE_PORT, map: bridge.map, suggestion: suggestMap(bridge.seen) } : { enabled: false });

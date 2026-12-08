@@ -7,7 +7,7 @@ KenshiMP client. It reads the strategic server's map API, draws over the game, a
 |---|---|
 | F1 | Open or close the Battle Map |
 | F6 | Kenshi's own tutorial window (it was on F1) |
-| Tab | Next tab: map, factions, command, government, play |
+| Tab | Next tab: map, factions, command, government, trade, play |
 | Wheel, drag, arrows, `+` `-` | Zoom and move |
 | J / K | Next / previous event |
 | F / T | Fit the map / show or hide territory |
@@ -84,7 +84,7 @@ The owner of the server sets it up once; players do nothing:
 
 1. In the [Discord developer portal](https://discord.com/developers/applications) create an application called `Art Of War`. That name is what Discord shows.
 2. Copy its Application ID into `strategic-server/data/discord.json`: `{ "app": "123456789012345678" }`. It is public, not a secret. The running server reads it by itself.
-3. Optional: `"map": "https://…"` adds a "Live map" button, which only other people see; `"image": "name"` shows a picture uploaded under Rich Presence, Art Assets.
+3. Optional: `"map": "https://…"` adds a "Live map" button, which only other people see; `"image": "name"` shows a picture uploaded under Rich Presence, Art Assets; `"trade": "https://discord.gg/…"` adds "Trade with me". Discord shows two buttons at most.
 
 The plugin talks to the Discord app on the same computer ([RPC over IPC](https://docs.discord.com/developers/topics/rpc.md)). Nobody signs in and no key is kept.
 The Social SDK would do the same for this; it is needed only for friends, invitations, chat or voice, and requires its own DLL.
@@ -97,6 +97,10 @@ On Linux the game runs inside Proton and cannot reach Discord. The plugin writes
 Five pages, with a button only for what your rank or office may decide: **Court** (offices, the imperial house, estates, secret
 rebellions), **Edicts**, **Treasury** (funds, pay, movements, cities), **Colonies** and **Other nations** (envoys, war, spies, bribes, threats,
 abductions, bandits and tribes). A nation that is no empire has the first and the last. The rules are in `DESIGN.md`, section 10.8.
+
+## Trade
+
+Goods and cats against those of other players, carried by a red hiver you can follow on the map; escorts, insurance and trade routes; also from Discord. See `TRADE.md`.
 
 ## Seasons
 
@@ -127,7 +131,7 @@ The nations and places are the strategic server's own, not Kenshi's original fac
 
 On its own port (4043) because the dashboard has controls and must stay local. `MAP_HOST` (default `127.0.0.1`)
 and `MAP_PORT` move it; `MAP_API=0` turns it off. `loadtest/tools/play.sh` opens it to the network so players can reach it: it has
-no password, so keep it on a private network. It never shows spies. Where players are is only in `/v1/me`: your own place and that of players of your nation. Only `POST /v1/play` and `POST /v1/order` change anything, and both need the player's key.
+no password, so keep it on a private network. It never shows spies. Where players are is only in `/v1/me`: your own place and that of players of your nation. Only `POST /v1/play`, `POST /v1/order` and `POST /v1/trade` change anything, and all need the player's key.
 
 | Request | Answer |
 |---|---|
@@ -141,6 +145,7 @@ no password, so keep it on a private network. It never shows spies. Where player
 | `POST /v1/play` | Pick or create a character and its nation, all or nothing. Same header |
 | `GET /v1/realm?name=` | The government of that player's nation, as much as their rank may see. Same header; the player must be online |
 | `POST /v1/order` | `{"name": …, "order": {"type": …}}`: an order to that nation. Answers `{"order": {"ok": false, "reason": …}}` when it is refused. Same header |
+| `GET /v1/trade?name=`, `GET /v1/goods?name=`, `POST /v1/trade` | Trade, see `TRADE.md`. Same header |
 | `GET /v1/stream?region=` | Server-sent events: `hello`, `event`, `heartbeat` every 20 s |
 
 At most 600 requests a minute per address (`X-RateLimit-*` headers, then 429 with `Retry-After`).

@@ -91,7 +91,7 @@ struct You { // the character being played, as the server sees it
   bool known = false, placed = false, jailed = false; std::string name, nation, role, noble, house, post, unit, unitType, site, region, ground, relation; int faction = -1; float x = 0, y = 0; std::vector<Friend> friends; // post: general, leader, soldier or nothing; ground: whose land it is
 };
 struct Lobby {
-  You you; std::string app, map, image, raw; // the Discord application of this server, and the text all of this came from
+  You you; std::string app, map, image, market, raw; // the Discord application of this server, and the text all of this came from
   bool known = false, online = false, busy = false; int season = 0, character = -1, most = 8; double secondsLeft = 0; std::vector<Character> characters;
   std::string player, code, error; // why the last request failed
 };
@@ -117,6 +117,7 @@ inline Lobby parseLobby(const std::string& text) {
   // Only a plain application id and a secure address ever reach Discord.
   const std::string app = str(q, "app"), map = str(q, "map"); if (app.size() >= 17 && app.size() <= 20 && app.find_first_not_of("0123456789") == std::string::npos) l.app = app;
   if (map.compare(0, 8, "https://") == 0 && map.find_first_of(" \"<>") == std::string::npos) l.map = map;
+  if (const std::string m = str(q, "trade"); m.compare(0, 8, "https://") == 0 && m.find_first_of(" \"<>") == std::string::npos) l.market = m; // where the trade bot is
   l.image = str(q, "image"); return l;
 }
 

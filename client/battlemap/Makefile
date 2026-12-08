@@ -20,6 +20,8 @@ build/discord.exe: test/discord.cpp ; @mkdir -p build
 	$(WIN) -std=c++17 -O1 $(WARN) -static -o $@ test/discord.cpp
 build/locate: test/locate.cpp src/locate.hpp ; @mkdir -p build
 	g++ -std=c++17 -O2 $(WARN) -o $@ test/locate.cpp
+build/save: test/save.cpp src/save.hpp src/handover.hpp build/inc/nlohmann
+	g++ -std=c++17 -O1 -g -fsanitize=address,undefined $(WARN) $(INC) -o $@ test/save.cpp
 preview: build/preview
 clean: ; rm -rf build
 .PHONY: all preview clean

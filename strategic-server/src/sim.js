@@ -6,6 +6,7 @@ import { stepEmpires, available, spend, note } from './empire.js';
 import { stepColonies, militia, onColonyTaken } from './colonies.js';
 import { stepIntrigue, heldBack } from './intrigue.js';
 import { stepCommanders } from './units.js';
+import { stepCaravans } from './trade.js';
 export { raiseArmy, marchArmy, retreatArmy, disbandArmy, seasonOf, armiesOf, maxArmies } from './armies.js';
 export { issueOrder, courtOf, commitCrime, rulerOf, JOBS, OFFENCES, PUNISHMENTS, RANK_LEVEL } from './hierarchy.js';
 
@@ -881,6 +882,7 @@ export function step(w) {
   stepColonies(w);
   stepIntrigue(w);
   stepTrade(w);
+  stepCaravans(w);
   stepVassals(w);
   stepIntel(w);
   stepAI(w);

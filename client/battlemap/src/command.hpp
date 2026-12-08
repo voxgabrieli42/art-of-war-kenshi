@@ -11,7 +11,7 @@ namespace aow {
 using J = nlohmann::json;
 struct Realm { bool known = false; std::string error; J data; int reply = 0; bool ok = false; std::string answer; }; // reply counts the answers to orders
 
-class Ui : public MapUi {
+class RealmUi : public MapUi {
  public:
   std::vector<std::string> orders; // what Action::Order asks the server for, as JSON
 
@@ -25,7 +25,7 @@ class Ui : public MapUi {
   Action first() { return ask.empty() ? Action::None : now.options.empty() ? (cancel(), Action::None) : answer(now.options[0].value); } // the first answer of a dialog
   bool wantsRealm() const { return tab == COMMAND || tab == REALM; }
   void setRealm(const Realm& r) {
-    if (r.reply != realm.reply) { busy = false; note = r.ok ? t("Order given.", "Orden dada.") : RealmWords(t).refusal(r.answer); good = r.ok; if (r.ok && !r.answer.empty()) note = r.answer; }
+    if (r.reply != realm.reply) { busy = ours = false; note = r.ok ? t("Order given.", "Orden dada.") : RealmWords(t).refusal(r.answer); good = r.ok; if (r.ok && !r.answer.empty()) note = r.answer; }
     realm = r; if (!realm.data.is_object()) realm.known = false;
     std::set<int> have, parts; for (const J& a : list(realm.data, "armies")) { have.insert(id(a)); if (armies_.count(id(a))) for (const J& x : list(a, "units")) parts.insert(id(x)); }
     keep(armies_, have); keep(units_, parts);
@@ -59,11 +59,12 @@ class Ui : public MapUi {
 
  protected:
   struct Option { std::string text, more; J value; }; // a null value: leave the question out of the order
-  struct Question { std::string title, key; std::vector<Option> options; bool text = false; };
+  struct Question { std::string title, key; std::vector<Option> options; bool text = false; std::string hint; bool skip = false; }; // skip: an earlier answer has settled it
   using Ask = std::function<Question(const J&)>; // made when its turn comes: it may depend on the answers before it
   struct Pane { Rect r; int id, most; };
 
-  Realm realm; std::set<int> armies_, units_; int sub = 0, person = -1, nation = -1; bool busy = false, good = true; std::string note;
+  Realm realm; std::set<int> armies_, units_; int sub = 0, person = -1, nation = -1; bool busy = false, good = true, ours = false; std::string note; // ours: the note is about trade
+  Action kind = Action::Order; std::function<Action(const J&)> local; // who gets the orders; what to do with the answers instead of sending them
   J draft; std::vector<J> then; std::deque<Ask> ask; Question now; std::vector<Pane> panes; std::map<int, int> scroll;
 
   // ── reading the realm: every access checks the type, so odd data only leaves a gap ──
@@ -84,13 +85,13 @@ class Ui : public MapUi {
   RealmWords words() const { return RealmWords(t); }
 
   // ── orders ──
-  Action send(const std::vector<J>& o) { if (o.empty()) return Action::None; orders.clear(); for (const J& q : o) if (orders.size() < 16) orders.push_back(q.dump(-1, ' ', false, J::error_handler_t::replace)); busy = true; note.clear(); return Action::Order; }
+  Action send(const std::vector<J>& o) { if (o.empty()) return Action::None; orders.clear(); for (const J& q : o) if (orders.size() < 16) orders.push_back(q.dump(-1, ' ', false, J::error_handler_t::replace)); busy = true; note.clear(); const Action k = kind; kind = Action::Order; ours = k == Action::Trade; return k; }
   Action give(const J& o) { return send({o}); }
-  Action start(const J& o, std::vector<Ask> q) { draft = o; then.clear(); ask.assign(q.begin(), q.end()); return next(); } // then: orders that follow this one
-  Action next() { if (ask.empty()) { field = 0; std::vector<J> o{draft}; o.insert(o.end(), then.begin(), then.end()); then.clear(); return send(o); } now = ask.front()(draft); entry.clear(); most = 160; field = now.text ? 3 : 0; scroll[90] = 0; return Action::None; }
+  Action start(const J& o, std::vector<Ask> q) { kind = Action::Order; local = nullptr; draft = o; then.clear(); ask.assign(q.begin(), q.end()); return next(); } // then: orders that follow this one
+  Action next() { while (!ask.empty()) { now = ask.front()(draft); if (!now.skip) break; ask.pop_front(); } if (ask.empty()) { field = 0; if (local) { const auto f = std::move(local); local = nullptr; return f(draft); } std::vector<J> o{draft}; o.insert(o.end(), then.begin(), then.end()); then.clear(); return send(o); } entry.clear(); most = 160; field = now.text ? 3 : 0; scroll[90] = 0; return Action::None; }
   Action answer(const J& v) { if (!v.is_null()) draft[now.key] = v; if (!ask.empty()) ask.pop_front(); return next(); }
-  Action write() { if (entry.empty()) return Action::None; if (now.key == "id") { if (entry.size() > 9 || entry.find_first_not_of("0123456789") != std::string::npos) return Action::None; return answer(std::stoi(entry)); } return answer(entry); }
-  void cancel() { ask.clear(); then.clear(); field = 0; }
+  Action write() { if (entry.empty()) return Action::None; if (now.key == "id" || now.key == "n" || now.key == "cats") { if (entry.size() > 9 || entry.find_first_not_of("0123456789") != std::string::npos) return Action::None; return answer(std::stoi(entry)); } return answer(entry); }
+  void cancel() { ask.clear(); then.clear(); local = nullptr; kind = Action::Order; field = 0; }
 
   Ask who(const char* k, std::string title, std::function<bool(const J&)> fits) const {
     return [this, k, title, fits](const J&) { Question q{title, k, {}, false}; for (const J& p : list(realm.data, "people")) if (!is(p, "child") && !is(p, "jailed") && !is(p, "away") && fits(p)) q.options.push_back({str(p, "name"), line(p), id(p)}); return q; };
@@ -119,8 +120,8 @@ class Ui : public MapUi {
   }
   void card(Canvas& c, Rect r, bool sel) { c.round(r, float(u(8)), rgb(sel ? 0x2B3F4A : over(r) ? 0x232E39 : CARD)); if (sel) c.outline(r, float(u(8)), rgb(GREEN), 1.6f * s); }
   bool small(Canvas& c, Rect r, const std::string& text, bool on, std::function<Action()> f) { c.round(r, float(u(6)), rgb(on ? GREEN : over(r) ? 0x3A4C5F : 0x2B3947)); c.textMid(r, c.ellipsis(text, u(12), r.w - u(8), true), u(12), rgb(on ? BG : TEXT), true); hit(r, std::move(f)); return over(r); }
-  struct Do { std::string text; std::function<Action()> f; };
-  int buttons(Canvas& c, Rect r, const std::vector<Do>& l, int cols) { const int g = u(6), h = u(30), w = (r.w - (cols - 1) * g) / cols; for (size_t i = 0; i < l.size(); i++) small(c, {r.x + int(i) % cols * (w + g), r.y + int(i) / cols * (h + g), w, h}, l[i].text, false, l[i].f); return (int(l.size()) + cols - 1) / cols * (h + g); }
+  struct Do { std::string text; std::function<Action()> f; bool main = false; };
+  int buttons(Canvas& c, Rect r, const std::vector<Do>& l, int cols) { const int g = u(6), h = u(30), w = (r.w - (cols - 1) * g) / cols; for (size_t i = 0; i < l.size(); i++) small(c, {r.x + int(i) % cols * (w + g), r.y + int(i) / cols * (h + g), w, h}, l[i].text, l[i].main, l[i].f); return (int(l.size()) + cols - 1) / cols * (h + g); }
   void head(Canvas& c, int x, int y, const std::string& text) { c.text(x, y, text, u(11), rgb(DIM), true); }
   void fact(Canvas& c, int x, int w, int& y, const std::string& k, const std::string& v, uint32_t col = 0xE8EDF2) { c.text(x, y, c.ellipsis(k, u(13), w - c.textWidth(v, u(13), true) - u(8)), u(13), rgb(DIM)); c.textRight(x + w, y, v, u(13), rgb(col), true); y += u(22); }
   int para(Canvas& c, int x, int y, int w, const std::string& text, uint32_t col = 0x8D9AA8, int size = 13, size_t lines = 4) { for (const std::string& l : c.wrap(text, u(float(size)), w, lines)) { c.text(x, y, l, u(float(size)), rgb(col)); y += u(size * 1.45f); } return y; }
@@ -129,7 +130,7 @@ class Ui : public MapUi {
     if (realm.known) return false;
     const std::string e = realm.error; message(c, b, e.empty() ? t("Asking the server…", "Consultando al servidor…") : t("There is nothing to command yet", "Aún no hay nada que mandar"), {e.empty() ? "" : words().refusal(e), e.empty() ? "" : t("Join or found a nation in the Play tab.", "Únete a una nación o funda la tuya en la pestaña Jugar.")}); return true;
   }
-  void status(Canvas& c, Rect r) { if (busy) c.textMid(r, t("Sending the order…", "Enviando la orden…"), u(13), rgb(DIM)); else if (!note.empty()) { const auto l = c.wrap(note, u(13), r.w - u(16), 2, true); for (size_t i = 0; i < l.size(); i++) c.textMid({r.x, r.y + int(i) * u(18), r.w, l.size() > 1 ? u(18) : r.h}, l[i], u(13), rgb(good ? GREEN : RED), true); } }
+  void status(Canvas& c, Rect r) { if (ours != (tab == TRADE)) return; if (busy) c.textMid(r, t("Sending the order…", "Enviando la orden…"), u(13), rgb(DIM)); else if (!note.empty()) { const auto l = c.wrap(note, u(13), r.w - u(16), 2, true); for (size_t i = 0; i < l.size(); i++) c.textMid({r.x, r.y + int(i) * u(18), r.w, l.size() > 1 ? u(18) : r.h}, l[i], u(13), rgb(good ? GREEN : RED), true); } }
 
   // ── the dialog ──
   bool modal() const override { return !ask.empty(); }
@@ -138,7 +139,7 @@ class Ui : public MapUi {
     covered = false; hits.clear(); panes.clear(); bounds = {0, 0, W, H}; hit(bounds, [this] { cancel(); return Action::None; }); c.fill({0, 0, W, H}, rgb(0x05080B, 0.72f));
     const int rh = u(52), w = std::min(u(560), W - u(40)), n = int(now.options.size()), lines = int(c.wrap(now.title, u(18), w - u(40), 2, true).size()), top = u(22) + lines * u(26); const Rect p{(W - w) / 2, 0, w, std::min(H - u(80), top + (now.text ? u(60) : std::max(1, n) * rh) + u(70))}; Rect q = p; q.y = (H - p.h) / 2;
     c.round(q, float(u(12)), rgb(PANEL)); c.outline(q, float(u(12)), rgb(0x41505F)); hit(q, nullptr); para(c, q.x + u(20), q.y + u(16), w - u(40), now.title, TEXT, 18, 2); const Rect body{q.x + u(14), q.y + top, w - u(28), q.h - top - u(60)};
-    if (now.text) { input(c, {body.x + u(6), body.y, body.w - u(12), u(42)}, 3, entry, ""); button(c, {q.x + q.w - u(170), q.y + q.h - u(50), u(150), u(36)}, t("Give the order", "Dar la orden"), true, [this] { return write(); }); }
+    if (now.text) { input(c, {body.x + u(6), body.y, body.w - u(12), u(42)}, 3, entry, now.hint.c_str()); button(c, {q.x + q.w - u(170), q.y + q.h - u(50), u(150), u(36)}, local ? t("Accept", "Aceptar") : t("Give the order", "Dar la orden"), true, [this] { return write(); }); }
     else if (!n) c.textMid({body.x, body.y, body.w, u(40)}, t("Nobody and nothing fits right now.", "Ahora mismo no hay nada adecuado."), u(14), rgb(DIM));
     else rows(c, body, 90, n, rh, [&](int i, Rect r) { const Option& o = now.options[size_t(i)]; card(c, r, false); const bool two = !o.more.empty(); c.text(r.x + u(14), r.y + (two ? u(5) : u(13)), c.ellipsis(o.text, u(14), r.w - u(28), true), u(14), rgb(TEXT), true); if (two) c.text(r.x + u(14), r.y + u(25), c.ellipsis(o.more, u(12), r.w - u(28)), u(12), rgb(DIM)); const J v = o.value; hit(r, [this, v] { return answer(v); }); });
     small(c, {q.x + u(20), q.y + q.h - u(48), u(120), u(32)}, t("Cancel", "Cancelar"), false, [this] { cancel(); return Action::None; });

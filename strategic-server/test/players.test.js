@@ -220,8 +220,8 @@ test('the Discord application comes from a file that may appear, change or be wr
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aow-')), file = path.join(dir, 'discord.json'), read = discordFrom(file), err = console.error; let t = 1e9; console.error = () => {};
   const put = (x) => { fs.writeFileSync(file, typeof x === 'string' ? x : JSON.stringify(x)); t += 10; fs.utimesSync(file, t, t); return read(); };
   try {
-    assert.equal(read(), null); assert.deepEqual(put({ app: '123456789012345678' }), { app: '123456789012345678', map: null, image: null });
-    assert.deepEqual(put({ app: '123456789012345678', map: 'https://example.org/map', image: 'banner' }), { app: '123456789012345678', map: 'https://example.org/map', image: 'banner' });
+    assert.equal(read(), null); assert.deepEqual(put({ app: '123456789012345678' }), { app: '123456789012345678', map: null, image: null, trade: null });
+    assert.deepEqual(put({ app: '123456789012345678', map: 'https://example.org/map', image: 'banner' }), { app: '123456789012345678', map: 'https://example.org/map', image: 'banner', trade: null });
     assert.equal(put({ app: '123456789012345678', map: 'http://example.org' }).map, null); assert.equal(put({ app: '123456789012345678', map: 'javascript:alert(1)' }).map, null);
     for (const bad of ['{', { app: 123 }, { app: 'x' }, {}, 'null']) assert.equal(put(bad), null);
     put({ app: '123456789012345678' }); fs.rmSync(file); assert.equal(read(), null);

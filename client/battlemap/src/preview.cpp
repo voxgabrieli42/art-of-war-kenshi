@@ -1,5 +1,5 @@
 // Draw the Battle Map to PNG files without the game, and check that clicks, odd input and bad data are survived.
-// Usage: preview map.json outdir [es|en] [player name] [width height] [realm.json]     (realm.json: an answer of /v1/realm for the same world)
+// Usage: preview map.json outdir [es|en] [player name] [width height] [realm.json] [trade.json]     (answers of /v1/realm and /v1/trade for the same world)
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -9,7 +9,7 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 #include "fonts.hpp"
-#include "command.hpp"
+#include "trade.hpp"
 
 using namespace aow;
 
@@ -82,6 +82,23 @@ int main(int argc, char** argv) {
       if (can != std::set<std::string>{"serve_unit off", "serve_unit unit", "serve_unit army"}) { std::printf("a soldier's buttons are wrong:"); for (const std::string& s : can) std::printf(" [%s]", s.c_str()); std::printf("\n"); return 1; }
       ui.setRealm(realm);
     }
+  }
+
+  // Crimson Caravan
+  Trade trade; ui.show(TRADE); save("50-no-answer"); trade.error = "choose a character first"; trade.code = "no_character"; ui.setTrade(trade); save("51-no-character"); trade = {};
+  const std::string tt = argc > 8 ? [&] { std::ifstream f(argv[8], std::ios::binary); return std::string((std::istreambuf_iterator<char>(f)), {}); }() : "";
+  if (!tt.empty()) {
+    trade.known = true; trade.data = J::parse(tt); trade.goods = std::make_shared<const J>(trade.data["allGoods"]); ui.setWorld(first); ui.setTrade(trade); Game p = g; p.can = true; p.menu = false; p.character = "Cao Cao"; ui.setGame(p); const char* page[] = {"52-goods", "53-offers", "54-road", "55-routes"}; for (int i = 0; i < 4; i++) { ui.tradePage(i); save(page[i]); }
+    ui.show(MAP); ui.key(Key::Fit); save("56-couriers"); std::set<std::string> did; int shots = 0; auto take_ = [&](Action a) { if (a == Action::Trade) for (const std::string& o : ui.orders) did.insert(detail::str(J::parse(o), "type")); if (a == Action::Handover) did.insert("(now)"); };
+    for (int round = 0; round < 3; round++) for (int i = 0; i < 4; i++) { ui.show(TRADE); ui.tradePage(i); ui.draw(c); const size_t n = ui.areas().size(); for (size_t k = 0; k < n + 8; k++) { // what one press builds up the next one finds
+      ui.show(TRADE); ui.tradePage(i); ui.draw(c); const auto spots = ui.areas(); if (k >= spots.size()) break; Action a = ui.press(spots[k].first, spots[k].second); ui.release();
+      for (int z = 0; z < 8 && ui.asking(); z++) { if (shots < 6 && z == 0 && k % 5 == 0) { char q[24]; std::snprintf(q, sizeof q, "57-dialog-%d", shots++); save(q); } if (ui.typing()) { for (char q : {'1'}) ui.type(uint32_t(q)); ui.draw(c); a = ui.key(Key::Enter); if (ui.typing() && ui.asking()) { ui.key(Key::Back); } } else a = ui.second(); } take_(a); } if (i == 1 && round == 1) { ui.compose(3, 900, {{"48737-Newwworld.mod|||||0|0|1|1", "RoboPiece14", 5, 40}}, {{"476-gamedata.base", "Katana", 2, 500}}); save("58-composed"); } }
+    std::printf("trade orders that a button gives (%zu):", did.size()); for (const std::string& q : did) std::printf(" %s", q.c_str()); std::printf("\n"); for (const char* q : {"offer", "accept", "decline", "cancel", "hire", "insure", "route", "accept_route", "end_route", "plan", "link", "(now)"}) if (!did.count(q)) { std::printf("no button gives: %s\n", q); return 1; }
+    trade.reply = 1; trade.ok = true; trade.code = "link"; trade.answer = "ABCD2345"; ui.setTrade(trade); ui.show(TRADE); ui.tradePage(0); save("59-link"); std::mt19937 z(3); for (int i = 0; i < 400; i++) { // wrong types and missing parts anywhere
+      std::string bad = tt; for (int k = 0; k < 8; k++) { size_t at = bad.find(i % 2 ? ':' : ',', z() % bad.size()); if (at == std::string::npos) continue; const size_t e = bad.find_first_of(",}]", at + 1); if (e == std::string::npos || bad.find_first_of("{[\"", at + 1) < e) continue; static const char* odd[] = {"null", "-7", "1e300", "\"x\"", "[]", "{}", "true", "99999999"}; if (i % 2) bad.replace(at + 1, e - at - 1, odd[z() % 8]); }
+      Trade q = trade; q.data = J::parse(bad, nullptr, false); if (q.data.is_discarded()) continue; if (i % 7 == 0 && q.data.is_object()) q.data.erase(q.data.begin()); ui.setTrade(q); ui.show(i % 9 ? int(TRADE) : int(MAP)); ui.tradePage(int(z() % 4)); ui.draw(c); for (int k = 0; k < 6; k++) { ui.press(int(z() % unsigned(W)), int(z() % unsigned(H))); ui.release(); if (ui.asking()) ui.second(); ui.draw(c); } while (ui.asking()) ui.key(Key::Escape); }
+    trade.reply = 0; ui.setTrade(trade); Words es; es.es = true; Lobby q = parseLobby(meText); q.market = "https://discord.gg/x"; auto a = activity(es, q, true, Share::All, 1000, {"Ember 42", "Rookdown", false, 5000}); if (a["state"] != "Crimson Caravan · Ember 42 va a Rookdown" || a["timestamps"]["end"] != 5000 || a["buttons"].size() != 2) { std::printf("discord: %s\n", dump(a).c_str()); return 1; } a = activity(es, q, true, Share::NoPlace, 1000, {"Ember 42", "Rookdown", false, 5000}); if (dump(a).find("Rookdown") != std::string::npos) return 1;
+    ui.setGame(g); ui.show(0);
   }
 
   std::mt19937 r(7); int closed = 0; // a careless player

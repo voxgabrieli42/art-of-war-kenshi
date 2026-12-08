@@ -27,10 +27,10 @@ export function ensureSeason(w, { now = Date.now(), days = null } = {}) {
   return w.era;
 }
 
-// The next world keeps who owns which player name, and nothing else. Connections stay up.
+// The next world keeps who owns which player name and which Discord user they are, and nothing else. Connections stay up.
 export function carryPlayers(old, next, { now = Date.now(), days = SEASON_DAYS } = {}) {
   next.era = newSeason((old.era?.n ?? 0) + 1, now, days);
-  for (const a of old.accounts?.values() ?? []) next.accounts.set(a.uid, { uid: a.uid, name: a.name, key: a.key ?? null, faction: null, member: null, site: null, pos: null, online: !!a.online, session: a.session ?? null, characters: [], character: null });
+  for (const a of old.accounts?.values() ?? []) next.accounts.set(a.uid, { uid: a.uid, name: a.name, key: a.key ?? null, discord: a.discord ?? null, faction: null, member: null, site: null, pos: null, online: !!a.online, session: a.session ?? null, characters: [], character: null });
   return next;
 }
 
@@ -136,20 +136,21 @@ export class Players {
     const { w, a } = this.#commander(body.name, token); return { order: this.bridge.order(w, a, body.order) };
   }
 
+  owner(name, token) { const w = this.getWorld(), a = this.#account(name, token); need(a?.key, 'no_character', 'choose a character first'); this.#sync(w, a); return { w, a }; } // also while they are away
   forget(uid) { const a = this.getWorld().accounts?.get(uid); if (a) a.key = null; return !!a; } // a player who lost their key: the next one to connect with the name owns it
 }
 
-// Discord Rich Presence: { "app": "<application id>", "map": "https://…", "image": "<art asset>" }. Only app is needed. The id is public, not a secret.
+// Discord Rich Presence: { "app": "<application id>", "map": "https://…", "image": "<art asset>", "trade": "https://discord.gg/…" }. Only app is needed. The id is public, not a secret.
 // The file is read again when it changes, so it can be added while the server runs.
 export function discordFrom(file) {
-  let at = null, value = null;
+  let at = null, value = null; const link = (v) => (typeof v === 'string' && /^https:\/\/[^\s"<>]{4,400}$/.test(v) ? v : null);
   return () => {
     let t; try { t = fs.statSync(file).mtimeMs; } catch { at = null; return (value = null); }
     if (t === at) return value;
     at = t; value = null;
     try {
       const j = JSON.parse(fs.readFileSync(file, 'utf8')); if (typeof j.app !== 'string' || !/^\d{17,20}$/.test(j.app)) throw new Error('"app" must be the application id, 17 to 20 digits, in quotes');
-      value = { app: j.app, map: typeof j.map === 'string' && /^https:\/\/[^\s"<>]{4,400}$/.test(j.map) ? j.map : null, image: typeof j.image === 'string' && /^[\w:/.-]{1,200}$/.test(j.image) ? j.image : null };
+      value = { app: j.app, map: link(j.map), image: typeof j.image === 'string' && /^[\w:/.-]{1,200}$/.test(j.image) ? j.image : null, trade: link(j.trade) };
     } catch (e) { console.error(`ignoring ${file}: ${e.message}`); }
     return value;
   };

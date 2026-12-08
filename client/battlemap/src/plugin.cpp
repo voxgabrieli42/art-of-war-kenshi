@@ -30,7 +30,8 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "fonts.hpp"
 #include "locate.hpp"
-#include "command.hpp"
+#include "trade.hpp"
+#include "handover.hpp"
 
 using namespace aow;
 using Clock = std::chrono::steady_clock;
@@ -53,6 +54,7 @@ std::mutex g_frameLock; std::vector<uint8_t> g_frame; int g_fw = 0, g_fh = 0; ui
 std::condition_variable g_poll; std::mutex g_pollLock; bool g_pollNow = false;
 Lobby g_lobby; int g_lobbyNo = 0; std::string g_order; std::atomic<bool> g_showPlay{false}, g_auto{false}; // the player's characters, and what the player asked for (under g_lock)
 
+Trade g_trade; int g_tradeNo = 0; std::deque<std::string> g_deals; std::atomic<bool> g_wantsTrade{false}; // Crimson Caravan, and what the player wants of it (under g_lock)
 Realm g_realm; int g_realmNo = 0; std::deque<std::string> g_orders; std::atomic<bool> g_wantsRealm{false}; // the nation's government, and orders to it (under g_lock)
 std::atomic<int> g_share{int(Share::All)}, g_link{int(Link::None)}; void keepShare(); // Discord: what the player allows, and whether it works
 void post(Input i) { { std::lock_guard<std::mutex> l(g_lock); if (i.kind == Input::Move && !g_input.empty() && g_input.back().kind == Input::Move) g_input.back() = i; else if (g_input.size() < 512) g_input.push_back(i); } g_wake.notify_one(); }
@@ -70,6 +72,8 @@ struct GameString { union { char near_[16]; const char* text; }; size_t size, ro
 struct Task { enum Kind { None, New, Load, Save } kind = None; std::string name; Clock::time_point since; };
 std::atomic<bool> g_located{false}; Kenshi g_kenshi; // written once, before g_located
 std::mutex g_gameLock; Task g_task; Game g_game; std::string g_playing; std::vector<std::string> g_savePaths; Clock::time_point g_enteredAt, g_savedAt, g_saveDue;
+// A handover in the middle of the game: save, change the saved game, load it. While it lasts nothing else may save.
+enum class Swap { None, Wanted, Saved, Editing, Load, Loaded, Failed }; Swap g_swap = Swap::None; Clock::time_point g_swapAt; // under g_gameLock
 
 int order(char* manager) { int v; std::memcpy(&v, manager + 0xA0, 4); return v; } // the order SaveManager has yet to carry out: 1 save, 2 load, 4 new game
 std::string gameString(const char* at) {
@@ -92,29 +96,35 @@ void gameTick() {
   const auto now = Clock::now(); const bool menu = at(g_kenshi.title) != nullptr, wasMenu = g_game.menu; g_game.menu = menu; g_game.editing = at(g_kenshi.editor) != nullptr; bool close = false;
   if (menu && g_savePaths.size() < 4) { char* m = static_cast<char*>(reinterpret_cast<void* (*)()>(base + g_kenshi.manager)()); if (m) { for (int f : {0x50, 0x78}) { const std::string p = gameString(m + f); g_savePaths.push_back(p); say("saved games in: %s", p.c_str()); } while (g_savePaths.size() < 4) g_savePaths.push_back(""); } }
   if (g_game.entering && !menu) { g_game.entering = false; close = true; g_saveDue = now + std::chrono::seconds(FIRST_SAVE); say("in the world as %s", g_playing.c_str()); }
-  else if (!g_game.entering && menu && !wasMenu) { g_playing.clear(); g_game.character.clear(); g_task = {}; } // back in the main menu
+  else if (!g_game.entering && menu && !wasMenu) { g_playing.clear(); g_game.character.clear(); g_task = {}; if (g_swap == Swap::Wanted || g_swap == Swap::Saved) g_swap = Swap::Failed; } // back in the main menu
+  if (menu && g_swap == Swap::Load) { g_swap = Swap::Loaded; g_task = {}; } // it is loaded when the player goes in again
+  if (g_swap == Swap::Load && g_task.kind == Task::None) g_task = {Task::Load, g_playing, now};
   if (g_game.entering && now - g_enteredAt > std::chrono::seconds(g_task.kind == Task::None ? 60 : 8)) { say("the game did not take the order"); g_game.entering = false; g_game.stuck = true; g_task = {}; g_playing.clear(); }
 
   if (!menu && !g_playing.empty() && !g_game.editing) {
     char* zones = at(g_kenshi.zones); int phase = 1; if (zones) std::memcpy(&phase, zones + g_kenshi.loading, 4);
-    if (g_task.kind == Task::None && now >= g_saveDue) g_task = {Task::Save, g_playing, now};
-    if (g_task.kind == Task::Save && phase) { l.unlock(); if (close) setOpen(false); return; } // land is still loading
+    if (g_task.kind == Task::None && (g_swap == Swap::Wanted || (g_swap == Swap::None && now >= g_saveDue))) g_task = {Task::Save, g_playing, now};
+    if (g_task.kind == Task::Save && phase) { if (g_swap == Swap::Wanted && now - g_swapAt > std::chrono::seconds(30)) { g_swap = Swap::Failed; g_task = {}; } l.unlock(); if (close) setOpen(false); return; } // land is still loading
   } else if (!menu) g_saveDue = std::max(g_saveDue, now + std::chrono::seconds(FIRST_SAVE)); // never right after the character editor
+  if (g_swap == Swap::Wanted && now - g_swapAt > std::chrono::seconds(60)) g_swap = Swap::Failed;
   if (g_task.kind != Task::None && give(g_task.kind, g_task.name)) {
     say("%s %s", g_task.kind == Task::New ? "new game" : g_task.kind == Task::Load ? "loading" : "saving", g_task.name.c_str());
-    if (g_task.kind == Task::Save) { g_savedAt = now; g_game.savedAgo = 0; g_saveDue = now + std::chrono::seconds(SAVE_EVERY); }
+    if (g_task.kind == Task::Save) { g_savedAt = now; g_game.savedAgo = 0; g_saveDue = now + std::chrono::seconds(SAVE_EVERY); if (g_swap == Swap::Wanted) { g_swap = Swap::Saved; g_swapAt = now; } }
+    if (g_task.kind == Task::Load && g_swap == Swap::Load) { g_swap = Swap::Loaded; g_saveDue = now + std::chrono::seconds(FIRST_SAVE); close = true; }
     g_task = {};
-  } else if (g_task.kind == Task::Save && now - g_task.since > std::chrono::seconds(30)) { say("could not save now"); g_task = {}; g_saveDue = now + std::chrono::seconds(60); }
+  } else if (g_task.kind == Task::Save && now - g_task.since > std::chrono::seconds(30)) { say("could not save now"); g_task = {}; if (g_swap == Swap::Wanted) g_swap = Swap::Failed; g_saveDue = now + std::chrono::seconds(60); }
+  else if (g_task.kind == Task::Load && g_swap == Swap::Load && now - g_task.since > std::chrono::seconds(15)) { say("could not load now"); g_task = {}; g_swap = Swap::Failed; }
   l.unlock(); if (close) setOpen(false);
 }
 Game gameNow() { std::lock_guard<std::mutex> l(g_gameLock); Game g = g_game; g.can = g_located; if (g.savedAgo >= 0) g.savedAgo = int(std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - g_savedAt).count()); return g; }
 
-bool hasSave(const std::string& name) {
-  if (!plainSave(name)) return false;
+std::string saveDir(const std::string& name) { // "": there is none
+  if (!plainSave(name)) return {};
   std::vector<std::string> in{"save"}; char p[MAX_PATH]; if (SUCCEEDED(SHGetFolderPathA(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, p))) in.push_back(std::string(p) + "\\kenshi\\save"); { std::lock_guard<std::mutex> l(g_gameLock); for (const std::string& q : g_savePaths) if (!q.empty()) in.push_back(q); }
-  for (std::string q : in) { if (q.back() != '\\' && q.back() != '/') q += '\\'; if (GetFileAttributesA((q + name + "\\quick.save").c_str()) != INVALID_FILE_ATTRIBUTES) return true; }
-  return false;
+  for (std::string q : in) { if (q.back() != '\\' && q.back() != '/') q += '\\'; if (GetFileAttributesA((q + name + "\\quick.save").c_str()) != INVALID_FILE_ATTRIBUTES) return q + name; }
+  return {};
 }
+bool hasSave(const std::string& name) { return !saveDir(name).empty(); }
 bool spanish();
 void enter(const Character& c, bool made) { // the server agreed: into the world
   const bool load = !made && hasSave(c.save), es = spanish(); std::lock_guard<std::mutex> l(g_gameLock); g_game.character = c.name; g_game.savedAgo = -1; g_playing = c.save; g_enteredAt = Clock::now();
@@ -140,16 +150,17 @@ bool spanish() {
 
 void drawLoop() {
   static Font regular, bold; if (!regular.load(font_regular) || !bold.load(font_bold)) { say("fonts failed"); return; }
-  Canvas c; c.regular = &regular; c.bold = &bold; Ui ui; ui.t.es = spanish(); say("language: %s", ui.t.es ? "es" : "en"); int lastAge = -2, lastW = 0, lastH = 0, lobbyNo = 0, realmNo = 0; bool armed = false; Clock::time_point goAt{};
+  Canvas c; c.regular = &regular; c.bold = &bold; Ui ui; ui.t.es = spanish(); say("language: %s", ui.t.es ? "es" : "en"); int lastAge = -2, lastW = 0, lastH = 0, lobbyNo = 0, realmNo = 0, tradeNo = 0; bool armed = false; Clock::time_point goAt{};
   for (;;) {
-    std::deque<Input> in; std::shared_ptr<World> fresh; Net net; std::string player; bool dirty, news, ruled; Lobby lobby; Realm realm;
+    std::deque<Input> in; std::shared_ptr<World> fresh; Net net; std::string player; bool dirty, news, ruled, traded; Lobby lobby; Realm realm; Trade trade;
     {
       std::unique_lock<std::mutex> l(g_lock); g_wake.wait_for(l, std::chrono::milliseconds(g_open ? 250 : 2000), [] { return g_dirty || !g_input.empty() || (g_fresh && g_open); });
-      in.swap(g_input); if (g_open) fresh.swap(g_fresh); dirty = g_dirty; g_dirty = false; news = lobbyNo != g_lobbyNo; if (news) { lobbyNo = g_lobbyNo; lobby = g_lobby; } ruled = realmNo != g_realmNo; if (ruled) { realmNo = g_realmNo; realm = g_realm; } net = g_net; player = g_player; net.age = net.status ? int(std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - g_netAt).count()) : -1;
+      in.swap(g_input); if (g_open) fresh.swap(g_fresh); dirty = g_dirty; g_dirty = false; news = lobbyNo != g_lobbyNo; if (news) { lobbyNo = g_lobbyNo; lobby = g_lobby; } ruled = realmNo != g_realmNo; if (ruled) { realmNo = g_realmNo; realm = g_realm; } traded = tradeNo != g_tradeNo; if (traded) { tradeNo = g_tradeNo; trade = g_trade; } net = g_net; player = g_player; net.age = net.status ? int(std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - g_netAt).count()) : -1;
     }
     try {
       if (news) { for (Character& q : lobby.characters) q.saved = hasSave(q.save); ui.setLobby(lobby); } // also before the first picture
       if (ruled) ui.setRealm(realm);
+      if (traded) ui.setTrade(trade);
       const int w = g_w, h = g_h; if (w < 200 || h < 150) continue;
       ui.resize(w, h); ui.player = player; if (fresh) ui.setWorld(std::move(*fresh)); ui.setNet(net); ui.setGame(gameNow()); if (ui.setShare(Share(g_share.load()), Link(g_link.load()))) dirty = true; if (g_showPlay.exchange(false)) { ui.show(2); armed = g_auto.exchange(false); goAt = {}; } Action act = Action::None;
       // Straight on with the character played last, unless the player touches anything in the next seconds.
@@ -163,10 +174,13 @@ void drawLoop() {
         switch (i.kind) { case Input::Move: ui.move(i.x, i.y); break; case Input::Press: act = ui.press(i.x, i.y, i.v != 0); break; case Input::Command: act = ui.command(i.x, i.y); break; case Input::Release: ui.release(); break; case Input::Wheel: ui.wheel(i.x, i.y, i.v); break; case Input::KeyDown: act = ui.key(Key(i.v)); break; case Input::Char: ui.type(uint32_t(i.v)); break; }
         if (act == Action::Play) { { std::lock_guard<std::mutex> l(g_lock); g_order = ui.order; g_lobby.busy = true; } poll(); act = Action::None; }
         if (act == Action::Order) { { std::lock_guard<std::mutex> l(g_lock); for (const std::string& o : ui.orders) if (g_orders.size() < 64) g_orders.push_back(o); } poll(); act = Action::None; }
+        if (act == Action::Trade) { { std::lock_guard<std::mutex> l(g_lock); for (const std::string& o : ui.orders) if (g_deals.size() < 64) g_deals.push_back(o); } poll(); act = Action::None; }
+        if (act == Action::Handover) { { std::lock_guard<std::mutex> l(g_gameLock); if (!g_playing.empty() && g_swap == Swap::None) { g_swap = Swap::Wanted; g_swapAt = Clock::now(); } } poll(); act = Action::None; }
         if (act == Action::Discord) { g_share = int(ui.share); keepShare(); act = Action::None; }
         if (act == Action::Save) { std::lock_guard<std::mutex> l(g_gameLock); if (!g_playing.empty()) g_saveDue = Clock::now(); act = Action::None; }
         if (act != Action::None) break;
       }
+      if (const bool want = ui.wantsTrade() && act == Action::None; g_wantsTrade.exchange(want) != want && want) poll();
       if (const bool want = ui.wantsRealm() && act == Action::None; g_wantsRealm.exchange(want) != want && want) poll();
       if (act == Action::Multiplayer) g_multiplayer = true;
       if (act != Action::None) { { std::lock_guard<std::mutex> l(g_gameLock); g_game.stuck = false; } setOpen(false); if (HWND x = g_hwnd) PostMessageA(x, WM_NULL, 0, 0); continue; }
@@ -234,7 +248,7 @@ Reply http(const std::string& host, const std::string& port, const std::string& 
     nb = 0; ioctlsocket(s, FIONBIO, &nb); DWORD ms = 5000; setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<char*>(&ms), sizeof ms); setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<char*>(&ms), sizeof ms);
   }
   freeaddrinfo(list); if (s == INVALID_SOCKET) { r.error = "no answer from " + host + ":" + port; return r; }
-  const std::string q = (body ? "POST " : "GET ") + path + " HTTP/1.0\r\nHost: " + host + "\r\nUser-Agent: KenshiAoW\r\n" + headers + (body ? "Content-Type: application/json\r\nContent-Length: " + std::to_string(body->size()) + "\r\n" : "") + "Connection: close\r\n\r\n" + (body ? *body : ""); send(s, q.c_str(), int(q.size()), 0);
+  const std::string q = (body ? "POST " : "GET ") + path + " HTTP/1.0\r\nHost: " + host + "\r\nUser-Agent: KenshiAoW\r\n" + headers + (body ? "Content-Type: application/json\r\nContent-Length: " + std::to_string(body->size()) + "\r\n" : "") + "Connection: close\r\n\r\n" + (body ? *body : ""); for (size_t at = 0; at < q.size();) { const int k = send(s, q.c_str() + at, int(std::min<size_t>(q.size() - at, 1 << 16)), 0); if (k <= 0) break; at += size_t(k); }
   std::string d; char b[16384]; int n; const auto until = Clock::now() + std::chrono::seconds(15); while ((n = recv(s, b, sizeof b, 0)) > 0 && d.size() < (8u << 20) && Clock::now() < until) d.append(b, size_t(n)); closesocket(s);
   const size_t e = d.find("\r\n\r\n"); if (n != 0 || e == std::string::npos || d.compare(0, 5, "HTTP/") || std::sscanf(d.c_str(), "HTTP/%*d.%*d %d", &r.status) != 1) { r.status = 0; r.error = "broken answer from " + host + ":" + port; return r; }
   std::string head = d.substr(0, e + 2); for (char& c : head) if (c >= 'A' && c <= 'Z') c = char(c + 32);
@@ -257,6 +271,8 @@ void refusal(const Reply& r, Lobby& l) {
   if (l.error.empty() || r.status == 404) l.error = r.error.empty() ? "the server said " + std::to_string(r.status) + (r.status == 404 && l.code.empty() ? " (is it up to date?)" : "") : r.error;
 }
 
+#include "depot.hpp"
+
 // What the player asked for, then who the player is. Opens the Play tab when the player has just joined a server.
 void lobbyStep(const std::string& host, const std::string& port, const std::string& player) {
   static bool prompted = false, fresh = true; static std::string last; static Clock::time_point told; std::string ask; { std::lock_guard<std::mutex> l(g_lock); ask.swap(g_order); }
@@ -264,7 +280,7 @@ void lobbyStep(const std::string& host, const std::string& port, const std::stri
   const std::string key = keyFor(host + ":" + port), auth = "Authorization: Bearer " + key + "\r\n"; Lobby now; bool went = false;
   if (!ask.empty()) {
     auto j = nlohmann::json::parse(ask); j["name"] = name; const std::string body = j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace); const Reply r = http(host, port, "/v1/play", auth, &body);
-    if (r.status == 200) { const auto d = nlohmann::json::parse(r.body); const Character c = parseCharacter(detail::at(d, "character")); if (c.id < 0) throw std::runtime_error("bad character"); say("the server agreed: %s", c.save.c_str()); enter(c, detail::at(d, "created") == true); went = true; } else { refusal(r, now); say("refused: %s", now.error.c_str()); }
+    if (r.status == 200) { const auto d = nlohmann::json::parse(r.body); const Character c = parseCharacter(detail::at(d, "character")); if (c.id < 0) throw std::runtime_error("bad character"); say("the server agreed: %s", c.save.c_str()); if (detail::at(d, "created") != true) handOver(host, port, name, c.save); enter(c, detail::at(d, "created") == true); went = true; } else { refusal(r, now); say("refused: %s", now.error.c_str()); }
   }
   const std::string code = now.code, error = now.error; const Reply r = http(host, port, "/v1/me?name=" + asQuery(name), auth); if (r.status == 200) now = parseLobby(r.body); else refusal(r, now);
   if (!error.empty()) { now.code = code; now.error = error; }
@@ -316,7 +332,7 @@ void presenceLoop() {
   for (;; Sleep(1000)) {
     try {
       Lobby l; { std::lock_guard<std::mutex> k(g_lock); l = g_lobby; } const Game g = gameNow(); const bool playing = g.can ? !g.menu && !g.entering : l.you.placed; if (!playing) since = 0; else if (!since) since = int64_t(std::time(nullptr));
-      const auto now = Clock::now(); const nlohmann::json a = g_stopping ? nlohmann::json() : activity(t, l, playing, Share(g_share.load()), since); const bool want = !a.is_null(); bool on = pipe.h != INVALID_HANDLE_VALUE;
+      const auto now = Clock::now(); const nlohmann::json a = g_stopping ? nlohmann::json() : activity(t, l, playing, Share(g_share.load()), since, courier()); const bool want = !a.is_null(); bool on = pipe.h != INVALID_HANDLE_VALUE;
       if (on && (!want || l.app != app)) { pipe.close(); on = false; shown = nullptr; retry = {}; say("discord: cleared"); } // closing the pipe clears the activity
       if (want && !on && now >= retry) { retry = now + std::chrono::seconds(15); if (pipe.open()) { on = true; app = l.app; pipe.write(hello(app)); } }
       if (on) { const bool was = pipe.ready; pipe.read(); if (!was && pipe.ready) { say("discord: connected"); trouble.clear(); } if (pipe.ready && a != shown) { pipe.write(setActivity(a, GetCurrentProcessId(), ++n)); shown = a; } }
@@ -333,8 +349,8 @@ void netLoop() {
   std::string tag, tagFor, last, trouble; Clock::time_point mapAt{};
   for (;;) {
     std::string host, port, player, note; Net n; std::shared_ptr<World> w; bool same = false;
-    const bool menu = gameNow().menu; auto wait = [menu] { std::unique_lock<std::mutex> l(g_pollLock); g_poll.wait_for(l, std::chrono::seconds(g_open ? 2 : menu ? 3 : 20), [] { return g_pollNow; }); g_pollNow = false; };
-    try { readKmp(); findServer(host, port, player); if (!player.empty()) lobbyStep(host, port, player); realmStep(host, port, player); trouble.clear(); }
+    const bool menu = gameNow().menu; auto wait = [menu] { std::unique_lock<std::mutex> l(g_pollLock); g_poll.wait_for(l, std::chrono::seconds(g_open || swapping() ? 2 : menu ? 3 : 20), [] { return g_pollNow; }); g_pollNow = false; };
+    try { readKmp(); findServer(host, port, player); if (!player.empty()) lobbyStep(host, port, player); realmStep(host, port, player); tradeStep(host, port, player); trouble.clear(); }
     catch (const std::exception& e) { if (trouble != e.what()) say("player data: %s", (trouble = e.what()).c_str()); std::lock_guard<std::mutex> l(g_lock); g_lobby = {}; g_lobby.error = trouble; g_lobbyNo++; g_dirty = true; }
     if (!g_open && Clock::now() - mapAt < std::chrono::seconds(20)) { wait(); continue; }
     mapAt = Clock::now();

@@ -27,8 +27,10 @@ inline std::string fitLine(std::string s) {
   return n < 2 ? "" : s;
 }
 
+struct Courier { std::string hiver, to; bool back = false; int64_t due = 0; }; // the player's goods on the road; due: when they arrive, in seconds since 1970
+
 // The activity, or null when there is nothing to show. since: when the player entered the world, in seconds since 1970.
-inline nlohmann::json activity(const Words& t, const Lobby& l, bool playing, Share share, int64_t since) {
+inline nlohmann::json activity(const Words& t, const Lobby& l, bool playing, Share share, int64_t since, const Courier& goods = {}) {
   if (share == Share::Off || l.app.empty() || !l.online) return nullptr;
   const RealmWords w(t); const You& y = l.you; nlohmann::json a = nlohmann::json::object(); auto join = [](std::initializer_list<std::string> p) { std::string o; for (const std::string& s : p) if (!s.empty()) o += (o.empty() ? "" : " · ") + s; return o; };
   std::string top, low;
@@ -37,11 +39,12 @@ inline nlohmann::json activity(const Words& t, const Lobby& l, bool playing, Sha
     top = join({y.nation.empty() ? y.name : roleOf(w, y), nobility(w, y), y.nation.empty() ? t("No nation", "Sin nación") : y.nation});
     low = join({share == Share::All && y.placed ? t("Near ", "Cerca de ") + y.site : "", serving(w, y)});
     if (since > 0) a["timestamps"] = {{"start", since}};
+    if (!goods.hiver.empty()) { low = "Crimson Caravan · " + goods.hiver + (share != Share::All ? std::string(t(" on the road", " en camino")) : goods.back ? t(" on the way back from ", " vuelve de ") + goods.to : t(" on the way to ", " va a ") + goods.to); if (goods.due > 0) a["timestamps"] = {{"end", goods.due}}; } // Discord counts down by itself
   }
   if (top = fitLine(top); !top.empty()) a["details"] = top;
   if (low = fitLine(low); !low.empty()) a["state"] = low;
   if (!l.image.empty()) { a["assets"] = {{"large_image", l.image}}; const std::string x = fitLine(playing && y.known && share == Share::All && y.placed ? y.name + " · " + t.region(y.region) : playing ? y.name : ""); if (!x.empty()) a["assets"]["large_text"] = x; }
-  if (!l.map.empty()) a["buttons"] = nlohmann::json::array({{{"label", t("Live map", "Mapa en vivo")}, {"url", l.map}}});
+  nlohmann::json b = nlohmann::json::array(); if (!l.map.empty()) b.push_back({{"label", t("Live map", "Mapa en vivo")}, {"url", l.map}}); if (!l.market.empty()) b.push_back({{"label", t("Trade with me", "Comerciar conmigo")}, {"url", l.market}}); if (!b.empty()) a["buttons"] = b;
   return a;
 }
 

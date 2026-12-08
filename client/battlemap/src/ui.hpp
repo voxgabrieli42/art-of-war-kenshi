@@ -11,10 +11,10 @@
 namespace aow {
 
 struct Net { bool ok = false; int status = 0, ms = 0; size_t bytes = 0; int age = -1; std::string server, error; }; // the last answer of the map API
-enum class Action { None, Close, Multiplayer, Play, Save, Order, Discord };
+enum class Action { None, Close, Multiplayer, Play, Save, Order, Discord, Trade, Handover };
 enum class Link : int { None, Looking, Open, File }; // Discord: the server has no application, not found, connected, through the Linux helper
 enum class Key : int { Up, Down, Left, Right, In, Out, Fit, Territory, Next, Prev, Tab, Escape, Back, Enter, Digit }; // Digit + n: the keys 1 to 9
-enum Tab : int { MAP, FACTIONS, PLAY, COMMAND, REALM, TABS };
+enum Tab : int { MAP, FACTIONS, PLAY, COMMAND, REALM, TRADE, TABS };
 
 class MapUi {
  public:
@@ -80,7 +80,7 @@ class MapUi {
       return Action::None;
     }
     if (k == Key::Tab) { for (int i = 0; i < TABS; i++) if (SHOWN[i] == tab) { tab = SHOWN[(i + 1) % TABS]; break; } return Action::None; }
-    if (tab == REALM) return Action::None;
+    if (tab == REALM || tab == TRADE) return Action::None;
     if (tab == 2) { if (k == Key::Up) wheel(listR.x, listR.y, 1); if (k == Key::Down) wheel(listR.x, listR.y, -1); return Action::None; }
     if (tab == 1) { if (k == Key::Up) wheel(tableR.x, tableR.y, 1); if (k == Key::Down) wheel(tableR.x, tableR.y, -1); return Action::None; }
     const float step = 80 * s / scale(); const int mid[2] = {mapR.x + mapR.w / 2, mapR.y + mapR.h / 2};
@@ -97,12 +97,12 @@ class MapUi {
     if (c.w != W || c.h != H) c.resize(W, H);
     c.clipAll(); hits.clear(); c.fill({0, 0, W, H}, rgb(BG));
     header(c); const Rect body{0, u(52), W, H - u(52) - u(26)};
-    bounds = {0, 0, W, H}; covered = modal(); if (tab == PLAY) join(c, body); else if (!world) waiting(c, body); else if (tab == FACTIONS) factions(c, body); else if (tab == REALM) government(c, body); else battle(c, body);
+    bounds = {0, 0, W, H}; covered = modal(); if (tab == PLAY) join(c, body); else if (!world) waiting(c, body); else if (tab == FACTIONS) factions(c, body); else if (tab == REALM) government(c, body); else if (tab == TRADE) market(c, body); else battle(c, body);
     footer(c); over_(c); c.clipAll(); c.outline({0, 0, W, H}, 0, rgb(0x35414E), float(std::max(1, u(1))));
   }
 
  protected:
-  static constexpr int SHOWN[TABS] = {MAP, FACTIONS, COMMAND, REALM, PLAY}; // the order of the tabs on the screen
+  static constexpr int SHOWN[TABS] = {MAP, FACTIONS, COMMAND, REALM, TRADE, PLAY}; // the order of the tabs on the screen
   static constexpr uint32_t BG = 0x0E1319, PANEL = 0x151C24, CARD = 0x1C252F, LINE = 0x2A3541, TEXT = 0xE8EDF2, DIM = 0x8D9AA8, RED = 0xFF4B3E, GOLD = 0xE2B34B, GREEN = 0x4CC38A, BLUE = 0x58A6E8;
   struct Hit { Rect r; std::function<Action()> f; };
   struct Hover { int site = -1, army = -1, faction = -1; };
@@ -117,9 +117,11 @@ class MapUi {
 
   std::string entry; size_t most = 40; bool adding = false, covered = false; Rect bounds; // what is written in a dialog; covered: a dialog lies over this; bounds: the list being drawn
 
-  // what command.hpp fills in
+  // what command.hpp and trade.hpp fill in
   virtual void clicked() { const int f = hover.faction; selFaction = f == selFaction ? -1 : f; selEvent = -1; }
   virtual void government(Canvas&, Rect) {}
+  virtual void market(Canvas&, Rect) {}
+  virtual void couriers(Canvas&) {}
   virtual void panel(Canvas&, Rect) {}
   virtual void marks(Canvas&) {}
   virtual void over_(Canvas&) {}
@@ -173,7 +175,7 @@ class MapUi {
     c.fill({0, 0, W, u(52)}, rgb(PANEL)); c.fill({0, u(52) - 1, W, 1}, rgb(LINE));
     c.circle(float(u(26)), float(u(26)), float(u(6)), rgb(RED)); c.ring(float(u(26)), float(u(26)), float(u(11)), std::max(1.f, s * 1.6f), rgb(RED, 0.5f));
     int x = c.text(u(46), u(14), "ART OF WAR", u(18), rgb(TEXT), true) + u(26);
-    const char* names[] = {t("Battle Map", "Mapa de batalla"), t("Factions", "Facciones"), t("Play", "Jugar"), t("Command", "Mando"), t("Government", "Gobierno"), t("Multiplayer", "Multijugador")};
+    const char* names[] = {t("Battle Map", "Mapa de batalla"), t("Factions", "Facciones"), t("Play", "Jugar"), t("Command", "Mando"), t("Government", "Gobierno"), t("Trade", "Comercio"), t("Multiplayer", "Multijugador")};
     for (int k = 0; k <= TABS; k++) {
       const int i = k < TABS ? SHOWN[k] : TABS, w = c.textWidth(names[i], u(14), true) + u(28); const Rect r{x, u(9), w, u(34)}; const bool sel = i == tab;
       if (sel) c.round(r, float(u(7)), rgb(0x2B3947)); else if (over(r)) c.round(r, float(u(7)), rgb(0x202A35));
@@ -191,7 +193,7 @@ class MapUi {
     std::string a = "API  GET http://" + (net.server.empty() ? std::string("?") : net.server) + "/v1/map";
     if (net.ok) a += "   " + std::to_string(net.status) + "   " + std::to_string(net.ms) + " ms   " + t.number(double(net.bytes) / 1024) + " KB   " + (net.age < 2 ? t("updated now", "actualizado ahora") : std::string(t("updated ", "actualizado hace ")) + std::to_string(net.age) + t(" s ago", " s"));
     else a += "   " + net.error;
-    const std::string keys = tab == COMMAND ? t("click select · Shift+click add · right click march or attack · 1-9 armies · wheel zoom · F1 close", "clic: elegir · Mayús+clic: añadir · clic derecho: marchar o atacar · 1-9: ejércitos · rueda: zoom · F1: cerrar") : tab == REALM ? t("Tab play · F1 close", "Tab: jugar · F1: cerrar") : tab == 2 ? t("F1 close", "F1: cerrar") : tab == 0 ? t("wheel zoom · drag move · J/K events · F fit · T territory · Tab factions · F1 close", "rueda: zoom · arrastrar: mover · J/K: eventos · F: ajustar · T: territorio · Tab: facciones · F1: cerrar") : t("Tab command · F1 close", "Tab: mando · F1: cerrar");
+    const std::string keys = tab == COMMAND ? t("click select · Shift+click add · right click march or attack · 1-9 armies · wheel zoom · F1 close", "clic: elegir · Mayús+clic: añadir · clic derecho: marchar o atacar · 1-9: ejércitos · rueda: zoom · F1: cerrar") : tab == REALM ? t("Tab trade · F1 close", "Tab: comercio · F1: cerrar") : tab == TRADE ? t("click goods to hand them over · wheel scroll · Tab play · F1 close", "clic en la mercancía: entregarla · rueda: desplazar · Tab: jugar · F1: cerrar") : tab == 2 ? t("F1 close", "F1: cerrar") : tab == 0 ? t("wheel zoom · drag move · J/K events · F fit · T territory · Tab factions · F1 close", "rueda: zoom · arrastrar: mover · J/K: eventos · F: ajustar · T: territorio · Tab: facciones · F1: cerrar") : t("Tab command · F1 close", "Tab: mando · F1: cerrar");
     const int kw = c.textWidth(keys, u(11)); c.text(u(14), y + u(6), c.ellipsis(a, u(11), W - kw - u(48)), u(11), rgb(net.ok ? DIM : RED)); c.textRight(W - u(14), y + u(6), keys, u(11), rgb(DIM));
   }
   void waiting(Canvas& c, Rect b) {
@@ -296,7 +298,7 @@ class MapUi {
     if (m.x != mapR.x || m.y != mapR.y || m.w != mapR.w || m.h != mapR.h) { mapR = m; stale = true; }
     if (mapR.w < 50 || mapR.h < 50) return;
     paintTerritory(); for (int y = 0; y < mapR.h; y++) std::copy_n(&base.px[size_t(y) * mapR.w * 4], size_t(mapR.w) * 4, &c.px[(size_t(mapR.y + y) * W + mapR.x) * 4]);
-    findHover(); c.clip(mapR); if (layers[2]) trade(c); if (layers[3] && tab == MAP) pins(c); sites(c); if (tab == COMMAND) marks(c); if (armed()) armies(c); names(c); regionFrame(c); people(c);
+    findHover(); c.clip(mapR); if (layers[2]) trade(c); if (layers[3] && tab == MAP) pins(c); sites(c); if (tab == COMMAND) marks(c); if (armed()) armies(c); names(c); regionFrame(c); couriers(c); people(c);
     tools(c); legend(c); myself(c); if (!drag) tooltip(c); c.clipAll(); const Rect right{b.x + b.w - side, b.y, side, b.h}; if (tab == COMMAND) panel(c, right); else sidebar(c, right);
   }
 
