@@ -4,6 +4,7 @@
 //   screen    IDXGISwapChain::Present. The finished picture is copied over the frame; the game's D3D11 state is never touched.
 //   keyboard  DirectInput, which is how Kenshi reads keys. The game no longer sees F1, and F6 reaches it as F1 (the tutorial).
 //   mouse     While the map is open, the game sees no clicks and no wheel.
+//   Discord   The activity goes to the Discord on this computer through its local pipe. Under Proton there is none: client/linux/aow-discord.py passes on a file.
 //   games     Starting, loading and saving go through Kenshi's own SaveManager, found by its shape (locate.hpp). If it is not found, the player is told what to click.
 // Only the worker thread draws and only the network thread talks to the server, so the game never waits for either.
 #define WIN32_LEAN_AND_MEAN
@@ -21,6 +22,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdarg>
+#include <ctime>
 #include <deque>
 #include <fstream>
 #include <mutex>
@@ -52,6 +54,7 @@ std::condition_variable g_poll; std::mutex g_pollLock; bool g_pollNow = false;
 Lobby g_lobby; int g_lobbyNo = 0; std::string g_order; std::atomic<bool> g_showPlay{false}, g_auto{false}; // the player's characters, and what the player asked for (under g_lock)
 
 Realm g_realm; int g_realmNo = 0; std::deque<std::string> g_orders; std::atomic<bool> g_wantsRealm{false}; // the nation's government, and orders to it (under g_lock)
+std::atomic<int> g_share{int(Share::All)}, g_link{int(Link::None)}; void keepShare(); // Discord: what the player allows, and whether it works
 void post(Input i) { { std::lock_guard<std::mutex> l(g_lock); if (i.kind == Input::Move && !g_input.empty() && g_input.back().kind == Input::Move) g_input.back() = i; else if (g_input.size() < 512) g_input.push_back(i); } g_wake.notify_one(); }
 // The game may read the key or click that closed the map a little after we did, so it stays shut out for a moment.
 bool shutOut() { return g_open || GetTickCount64() - g_closedAt < 300; }
@@ -148,7 +151,7 @@ void drawLoop() {
       if (news) { for (Character& q : lobby.characters) q.saved = hasSave(q.save); ui.setLobby(lobby); } // also before the first picture
       if (ruled) ui.setRealm(realm);
       const int w = g_w, h = g_h; if (w < 200 || h < 150) continue;
-      ui.resize(w, h); ui.player = player; if (fresh) ui.setWorld(std::move(*fresh)); ui.setNet(net); ui.setGame(gameNow()); if (g_showPlay.exchange(false)) { ui.show(2); armed = g_auto.exchange(false); goAt = {}; } Action act = Action::None;
+      ui.resize(w, h); ui.player = player; if (fresh) ui.setWorld(std::move(*fresh)); ui.setNet(net); ui.setGame(gameNow()); if (ui.setShare(Share(g_share.load()), Link(g_link.load()))) dirty = true; if (g_showPlay.exchange(false)) { ui.show(2); armed = g_auto.exchange(false); goAt = {}; } Action act = Action::None;
       // Straight on with the character played last, unless the player touches anything in the next seconds.
       const int counted = ui.seconds; for (const Input& i : in) if (i.kind == Input::Press || i.kind == Input::KeyDown || i.kind == Input::Char || i.kind == Input::Wheel || i.kind == Input::Command) armed = false;
       if (!g_open || !ui.canGoOn()) goAt = {}; else if (armed && goAt == Clock::time_point{}) goAt = Clock::now() + std::chrono::seconds(GO_ON);
@@ -160,6 +163,7 @@ void drawLoop() {
         switch (i.kind) { case Input::Move: ui.move(i.x, i.y); break; case Input::Press: act = ui.press(i.x, i.y, i.v != 0); break; case Input::Command: act = ui.command(i.x, i.y); break; case Input::Release: ui.release(); break; case Input::Wheel: ui.wheel(i.x, i.y, i.v); break; case Input::KeyDown: act = ui.key(Key(i.v)); break; case Input::Char: ui.type(uint32_t(i.v)); break; }
         if (act == Action::Play) { { std::lock_guard<std::mutex> l(g_lock); g_order = ui.order; g_lobby.busy = true; } poll(); act = Action::None; }
         if (act == Action::Order) { { std::lock_guard<std::mutex> l(g_lock); for (const std::string& o : ui.orders) if (g_orders.size() < 64) g_orders.push_back(o); } poll(); act = Action::None; }
+        if (act == Action::Discord) { g_share = int(ui.share); keepShare(); act = Action::None; }
         if (act == Action::Save) { std::lock_guard<std::mutex> l(g_gameLock); if (!g_playing.empty()) g_saveDue = Clock::now(); act = Action::None; }
         if (act != Action::None) break;
       }
@@ -264,7 +268,7 @@ void lobbyStep(const std::string& host, const std::string& port, const std::stri
   }
   const std::string code = now.code, error = now.error; const Reply r = http(host, port, "/v1/me?name=" + asQuery(name), auth); if (r.status == 200) now = parseLobby(r.body); else refusal(r, now);
   if (!error.empty()) { now.code = code; now.error = error; }
-  std::string sig = now.code + "|" + now.error + "|" + std::to_string(now.online) + std::to_string(now.character); for (const Character& c : now.characters) sig += "|" + c.name + c.faction + c.rank;
+  std::string sig = now.code + "|" + now.error + "|" + std::to_string(now.online) + std::to_string(now.character); for (const Character& c : now.characters) sig += "|" + c.name + c.faction + c.rank; sig += "|" + now.raw;
   if (sig != last || !ask.empty() || Clock::now() - told > std::chrono::seconds(60)) { last = sig; told = Clock::now(); { std::lock_guard<std::mutex> l(g_lock); now.busy = !g_order.empty(); g_lobby = now; g_lobbyNo++; g_dirty = true; } g_wake.notify_one(); }
   const Kmp k = kmpNow(); const bool here = now.online && (!k.log || !k.name.empty()); // the server may still count the previous session as online
   if (here && now.known) remember(k);
@@ -288,6 +292,40 @@ void realmStep(const std::string& host, const std::string& port, const std::stri
     const Reply r = http(host, port, "/v1/realm?name=" + asQuery(name), auth); if (r.status == 200) { now.data = J::parse(r.body); now.known = now.data.is_object(); } else now.error = why(r);
   }
   { std::lock_guard<std::mutex> l(g_lock); g_realm = std::move(now); g_realmNo++; g_dirty = true; } g_wake.notify_one();
+}
+
+// ── Discord ──
+const char* PRESENCE = "KenshiAoW.presence"; std::atomic<bool> g_stopping{false};
+void keepShare() { CreateDirectoryA(appData().c_str(), nullptr); std::ofstream o(appData() + "aow-discord.txt", std::ios::binary); o << int(g_share); }
+struct Pipe {
+  HANDLE h = INVALID_HANDLE_VALUE; std::string in; bool ready = false; Clock::time_point since;
+  bool open() { for (int i = 0; i < 10 && h == INVALID_HANDLE_VALUE; i++) h = CreateFileA(("\\\\.\\pipe\\discord-ipc-" + std::to_string(i)).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr); since = Clock::now(); return h != INVALID_HANDLE_VALUE; }
+  void close() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); h = INVALID_HANDLE_VALUE; in.clear(); ready = false; }
+  void write(const std::string& s) { DWORD n = 0; if (!WriteFile(h, s.data(), DWORD(s.size()), &n, nullptr) || n != s.size()) throw std::runtime_error("the connection broke"); }
+  void read() {
+    for (;;) { DWORD n = 0; if (!PeekNamedPipe(h, nullptr, 0, nullptr, &n, nullptr)) throw std::runtime_error("it was closed"); if (!n) break; char b[4096]; DWORD got = 0; if (!ReadFile(h, b, std::min<DWORD>(n, sizeof b), &got, nullptr)) throw std::runtime_error("the connection broke"); in.append(b, got); if (in.size() > (2u << 20)) throw std::runtime_error("too much data"); }
+    uint32_t op; std::string body; while (takeFrame(in, op, body)) {
+      const auto j = nlohmann::json::parse(body, nullptr, false); const std::string evt = detail::str(j, "evt"); if (op == PING) write(frame(PONG, body)); else if (op == BYE) throw std::runtime_error("it refused: " + detail::str(j, "message")); else if (evt == "READY") ready = true; else if (evt == "ERROR") say("discord: %s", detail::str(detail::at(j, "data"), "message").c_str());
+    }
+    if (!ready && Clock::now() - since > std::chrono::seconds(10)) throw std::runtime_error("no answer");
+  }
+};
+void presenceLoop() {
+  const bool wine = GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") != nullptr; Words t; t.es = spanish(); const std::string file = g_dir + PRESENCE, kept = slurp(appData() + "aow-discord.txt", 1); if (kept == "0" || kept == "1" || kept == "2") g_share = kept[0] - '0';
+  Pipe pipe; std::string app, written, trouble; nlohmann::json shown; int n = 0; int64_t since = 0; Clock::time_point retry{}, beat{}; DeleteFileA(file.c_str());
+  for (;; Sleep(1000)) {
+    try {
+      Lobby l; { std::lock_guard<std::mutex> k(g_lock); l = g_lobby; } const Game g = gameNow(); const bool playing = g.can ? !g.menu && !g.entering : l.you.placed; if (!playing) since = 0; else if (!since) since = int64_t(std::time(nullptr));
+      const auto now = Clock::now(); const nlohmann::json a = g_stopping ? nlohmann::json() : activity(t, l, playing, Share(g_share.load()), since); const bool want = !a.is_null(); bool on = pipe.h != INVALID_HANDLE_VALUE;
+      if (on && (!want || l.app != app)) { pipe.close(); on = false; shown = nullptr; retry = {}; say("discord: cleared"); } // closing the pipe clears the activity
+      if (want && !on && now >= retry) { retry = now + std::chrono::seconds(15); if (pipe.open()) { on = true; app = l.app; pipe.write(hello(app)); } }
+      if (on) { const bool was = pipe.ready; pipe.read(); if (!was && pipe.ready) { say("discord: connected"); trouble.clear(); } if (pipe.ready && a != shown) { pipe.write(setActivity(a, GetCurrentProcessId(), ++n)); shown = a; } }
+      if (wine && want && !on) { // the helper counts the file as abandoned when it stops being written
+        const std::string body = dump({{"app", l.app}, {"activity", a}}); if (body != written || now - beat > std::chrono::seconds(10)) { { std::ofstream o(file + ".new", std::ios::binary); o << body; } if (MoveFileExA((file + ".new").c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING)) { if (written.empty()) say("discord: activity in %s", file.c_str()); written = body; beat = now; } }
+      } else if (!written.empty()) { DeleteFileA(file.c_str()); written.clear(); }
+      const Link k = l.app.empty() ? Link::None : pipe.ready ? Link::Open : wine && !written.empty() ? Link::File : Link::Looking; if (g_link.exchange(int(k)) != int(k)) { { std::lock_guard<std::mutex> q(g_lock); g_dirty = true; } g_wake.notify_one(); }
+    } catch (const std::exception& e) { pipe.close(); shown = nullptr; if (trouble != e.what()) say("discord: %s", (trouble = e.what()).c_str()); }
+  }
 }
 
 void netLoop() {
@@ -481,7 +519,7 @@ extern "C" __declspec(dllexport) void dllStartPlugin() {
   char p[MAX_PATH] = {}; HMODULE me = nullptr; GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCSTR>(&dllStartPlugin), &me); GetModuleFileNameA(me, p, MAX_PATH); g_dir = p; g_dir = g_dir.substr(0, g_dir.find_last_of("\\/") + 1);
   if (GetFullPathNameA(("KenshiOnline_" + std::to_string(GetCurrentProcessId()) + ".log").c_str(), MAX_PATH, p, nullptr)) g_kmpLog = p;
   say("Art Of War"); if (!hookScreen()) return; // without a screen hook the game keeps its own F1
-  hookInput(); std::thread(locate).detach(); std::thread(drawLoop).detach(); std::thread(netLoop).detach();
+  hookInput(); std::thread(locate).detach(); std::thread(drawLoop).detach(); std::thread(netLoop).detach(); std::thread(presenceLoop).detach();
 }
-extern "C" __declspec(dllexport) void dllStopPlugin() { g_open = false; }
+extern "C" __declspec(dllexport) void dllStopPlugin() { g_open = false; g_stopping = true; DeleteFileA((g_dir + PRESENCE).c_str()); }
 BOOL WINAPI DllMain(HINSTANCE, DWORD, LPVOID) { return TRUE; }

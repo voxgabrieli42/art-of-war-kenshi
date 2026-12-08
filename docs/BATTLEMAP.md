@@ -66,6 +66,32 @@ right-click a place. Armies cannot cross a nation at peace: there, the right but
 Units can also be named, split, joined, given a leader, made special forces (sections of 2 to 5) or detached to march alone. These are the
 armies of the strategic map. They are not characters walking in Kenshi's world: the game server cannot place soldiers there yet.
 
+**Serving in a unit.** Anybody who commands nothing can join an army or one of its units here, and leave it. A commander also adds
+others with "Add a member". The member stays with the unit when it is joined, detached or merged into another army. It is a post, not extra troops.
+
+## You on the map
+
+The green mark is you and the blue ones are online players of your own nation. Nobody else is shown, and other nations do not see you. The card
+at the bottom right has your nation, role, nobility (imperial house or estate), unit, the nearest place and whose land it is; "Find me" goes there.
+Positions come from the game server and are placed with `BRIDGE_MAP` (see `bridge.js`). Its default has not been checked against the real map, so they are approximate.
+
+## Discord
+
+While you play, Discord can show "Playing Art Of War" with your role, nobility and nation, the nearest place, your unit and the time played. It is a place
+name, never coordinates. Anybody who sees your profile sees it, enemies too: the button on the card switches between everything, without my position, and nothing.
+
+The owner of the server sets it up once; players do nothing:
+
+1. In the [Discord developer portal](https://discord.com/developers/applications) create an application called `Art Of War`. That name is what Discord shows.
+2. Copy its Application ID into `strategic-server/data/discord.json`: `{ "app": "123456789012345678" }`. It is public, not a secret. The running server reads it by itself.
+3. Optional: `"map": "https://…"` adds a "Live map" button, which only other people see; `"image": "name"` shows a picture uploaded under Rich Presence, Art Assets.
+
+The plugin talks to the Discord app on the same computer ([RPC over IPC](https://docs.discord.com/developers/topics/rpc.md)). Nobody signs in and no key is kept.
+The Social SDK would do the same for this; it is needed only for friends, invitations, chat or voice, and requires its own DLL.
+
+On Linux the game runs inside Proton and cannot reach Discord. The plugin writes `KenshiAoW.presence` in Kenshi's folder and a small service of the user,
+`aow-discord` (`client/linux/aow-discord.py`), passes it on. `install.sh` adds it and `install.sh uninstall` removes it; `DISCORD=no install.sh` leaves it out. Its log: `journalctl --user -u aow-discord`.
+
 ## Government
 
 Five pages, with a button only for what your rank or office may decide: **Court** (offices, the imperial house, estates, secret
@@ -101,7 +127,7 @@ The nations and places are the strategic server's own, not Kenshi's original fac
 
 On its own port (4043) because the dashboard has controls and must stay local. `MAP_HOST` (default `127.0.0.1`)
 and `MAP_PORT` move it; `MAP_API=0` turns it off. `loadtest/tools/play.sh` opens it to the network so players can reach it: it has
-no password, so keep it on a private network. It never shows spies or where players are. Only `POST /v1/play` and `POST /v1/order` change anything, and both need the player's key.
+no password, so keep it on a private network. It never shows spies. Where players are is only in `/v1/me`: your own place and that of players of your nation. Only `POST /v1/play` and `POST /v1/order` change anything, and both need the player's key.
 
 | Request | Answer |
 |---|---|
@@ -111,7 +137,7 @@ no password, so keep it on a private network. It never shows spies or where play
 | `GET /v1/events?region=&since=&until=&limit=&offset=` | Events, newest first. Times are days; `limit` is at most 500 |
 | `GET /v1/assets?kind=army,caravan&bbox=x_min,y_min,x_max,y_max` | Armies and caravans |
 | `GET /v1/season` | Number, id, start, end and seconds left |
-| `GET /v1/me?name=` | That player's characters. Needs `Authorization: Bearer <64 hex>` |
+| `GET /v1/me?name=` | That player's characters, and while online `you` (role, nobility, unit, place, friends). Needs `Authorization: Bearer <64 hex>` |
 | `POST /v1/play` | Pick or create a character and its nation, all or nothing. Same header |
 | `GET /v1/realm?name=` | The government of that player's nation, as much as their rank may see. Same header; the player must be online |
 | `POST /v1/order` | `{"name": …, "order": {"type": …}}`: an order to that nation. Answers `{"order": {"ok": false, "reason": …}}` when it is refused. Same header |
@@ -139,7 +165,8 @@ make                      # build/KenshiAoW.dll
 make preview && build/preview map.json outdir es      # draw a saved /v1/map document to PNG files
 build/preview map.json outdir es Player 1600 900 realm.json      # also Command and Government, from a saved /v1/realm document; presses every button
 make build/locate && build/locate kenshi_x64.exe      # does the plugin recognise this executable?
-test/run.sh               # run the DLL in a stand-in game under Wine: keys, clicks, three frame formats, joining, screenshots (ONLY=join: just joining)
+test/run.sh               # run the DLL in a stand-in game under Wine: keys, clicks, three frame formats, joining, Discord, screenshots (ONLY=join: without the formats)
+../linux/test_discord.py  # the Linux helper with an imitation of Discord
 ```
 
-The stand-in game is not Kenshi: it checks the hooks and the drawing, not Kenshi's own reaction to them.
+The stand-in game is not Kenshi: it checks the hooks and the drawing, not Kenshi's own reaction to them. The stand-in Discord follows the published protocol; what the real one accepts is not checked.

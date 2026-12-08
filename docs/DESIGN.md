@@ -318,7 +318,7 @@ tabs in the game (`BATTLEMAP.md`); computer-led empires govern themselves by the
 - **Secret rebellions:** a plot gathers support, sometimes with foreign gold, until the Censorate finds it or it rises and splits the realm. A plot has a hard-to-guess number that its members pass on.
 - **Bandits and tribes** can be enlisted by force, with gold, or through good will earned with gifts.
 - **Colonies,** at most one for every four places. *Military:* troops get land that was conquered within the last 720 days, are supplied by convoy until they feed themselves, and then send grain and cats home. *Farming:* peasants inland, with livestock of the state; soldiers can be quartered there. The state takes 60% of each harvest. Each colony has a tax governor and a tax magistrate under the Chamberlain of the National Treasury. Families grow and build houses.
-- **Units:** names follow the number of troops. The request also named "troop" and "company", but gave no sizes for them, so they are not used; any unit can be renamed.
+- **Units:** names follow the number of troops. The request also named "troop" and "company", but gave no sizes for them, so they are not used; any unit can be renamed. Members can serve in a unit without leading it (`serve_unit`); it is their post and adds no troops.
 
 | Unit | Troops | Led by |
 |---|---|---|

@@ -5,11 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { createWorld, run, reindex, rulerOf } from '../src/sim.js';
+import { createWorld, run, reindex, rulerOf, issueOrder } from '../src/sim.js';
 import { serialize, deserialize } from '../src/persist.js';
 import { Bridge, PROTOCOL, proofFor } from '../src/bridge.js';
 import { startMapServer, mapDocument } from '../src/mapapi.js';
-import { Players, ensureSeason, carryPlayers, announceEnd, SEASON_DAYS, MAX_CHARACTERS } from '../src/players.js';
+import { raiseArmy, armiesOf } from '../src/armies.js';
+import { proclaim } from '../src/empire.js';
+import { postOf } from '../src/units.js';
+import { Players, discordFrom, ensureSeason, carryPlayers, announceEnd, SEASON_DAYS, MAX_CHARACTERS } from '../src/players.js';
 
 const KEY = 'ab'.repeat(32), T1 = '1'.repeat(64), T2 = '2'.repeat(64), DAY = 86400000;
 
@@ -172,4 +175,55 @@ test('a player sees the government of their nation and commands it over HTTP, wi
     assert.equal((await order(null)).status, 409); assert.equal(mapDocument(w).assets.find((x) => x.kind === 'army').unit, 'battalion');
     w.accounts.get('kmp:Cao').online = false; assert.equal((await order({ type: 'delegate', on: false })).status, 409, 'nobody commands a sleeping nation');
   } finally { server.close(); }
+});
+
+test('a player sees who and where they are; of others, only players of the same nation', () => {
+  const { players, join, say, ref } = setup(), w = ref.w; join('Cao'); join('Liu'); join('Sun');
+  assert.equal(players.me('Cao', T1).you, null, 'nobody owns the name yet');
+  const a = players.play(T1, { name: 'Cao', newName: 'Cao Cao', faction: { choice: 'found', name: 'Wei' } }), f = w.factions.get(a.character.faction.id);
+  players.play(T2, { name: 'Sun', newName: 'Sun Quan', faction: { choice: 'none' } });
+  let you = players.me('Cao', T1).you; assert.equal(you.place, null, 'in the main menu the game says 0, 0'); assert.equal(you.faction.name, 'Wei'); assert.equal(you.role, a.character.title); assert.equal(you.noble, null); assert.equal(you.post, null);
+  const home = w.sites[f.capital], at = players.bridge.toGame(w, home), move = (name, p) => say({ t: 'positions', list: [{ uid: `kmp:${name}`, x: p.x, z: p.z }] }); move('Cao', at); move('Sun', at); move('Liu', at);
+  you = players.me('Cao', T1).you; assert.equal(you.place.name, home.name); assert.equal(you.place.relation, 'own'); assert.ok(Math.abs(you.place.x - home.x) < 1 && Math.abs(you.place.y - home.y) < 1); assert.deepEqual(you.friends, []);
+  const m = { ...rulerOf(f), id: 9001, name: 'Xiahou Dun', rank: 'member', kind: 'player', jail: null }; f.members.push(m); const liu = w.accounts.get('kmp:Liu'); liu.faction = f.id; liu.member = m.id;
+  assert.deepEqual(players.me('Cao', T1).you.friends.map((x) => [x.name, x.role]), [['Liu', 'member']]);
+  assert.deepEqual(players.me('Sun', T2).you.friends, []); assert.ok(!JSON.stringify(mapDocument(w).players).includes('"x"'), 'the public map never says where players are');
+  assert.throws(() => players.me('Cao', T2), code('name_owned')); say({ t: 'player_leave', uid: 'kmp:Cao' }); assert.equal(players.me('Cao', T1).you, null);
+});
+
+test('birth and work are told apart: an emperor, a chancellor who is also a duke', () => {
+  const { players, join, ref } = setup(), w = ref.w; join('Cao'); const r = players.play(T1, { name: 'Cao', newName: 'Cao Cao', faction: { choice: 'found', name: 'Wei' } }), f = w.factions.get(r.character.faction.id);
+  for (const s of w.sites.filter((x) => x.owner == null).slice(0, 8)) s.owner = f.id; reindex(w); proclaim(w, f);
+  let you = players.me('Cao', T1).you; assert.equal(you.role, 'Emperor'); assert.equal(you.noble, 'Emperor'); assert.equal(you.house, f.empire.dynasty);
+  const place = w.sites.find((s) => s.owner === f.id && s.id !== f.capital), m = { ...rulerOf(f), id: 9001, name: 'Xun Yu', rank: 'officer', office: 'chancellor', house: undefined, fief: place.id }; f.members.push(m); Object.assign(w.accounts.get('kmp:Cao').characters[0], { member: m.id }); w.accounts.get('kmp:Cao').member = m.id;
+  you = players.me('Cao', T1).you; assert.equal(you.role, 'Counsellor-in-chief'); assert.equal(you.noble, `Duke of ${place.name}`); assert.equal(you.house, null);
+});
+
+test('a soldier joins a unit and stays with it when units split, join and march off', () => {
+  const { players, join, ref } = setup(), w = ref.w; join('Cao'); const r = players.play(T1, { name: 'Cao', newName: 'Cao Cao', faction: { choice: 'found', name: 'Wei' } }), f = w.factions.get(r.character.faction.id), boss = rulerOf(f);
+  const man = (id, name) => { const m = { ...boss, id, name, rank: 'member', house: undefined, office: undefined, jail: null }; f.members.push(m); return m; }, g = man(9001, 'Xiahou Dun'), m = man(9002, 'Dian Wei'), n = man(9003, 'Xu Chu'); g.rank = 'officer';
+  f.treasury = 5000; w.sites[f.capital].garrison = 200; const up = raiseArmy(w, f.id, { from: f.capital, troops: 120, general: g.id }); assert.ok(up.ok, up.reason); const a = armiesOf(w, f.id)[0];
+  const o = (x, who) => issueOrder(w, f.id, { army: a.id, ...x, actor: who.id }); assert.equal(postOf(w, f, g).as, 'general');
+  let s = o({ type: 'serve_unit' }, m); assert.ok(s.ok, s.reason); assert.equal(postOf(w, f, m).as, 'soldier'); assert.equal(postOf(w, f, m).unit, s.unit); // of their own accord
+  assert.ok(!o({ type: 'serve_unit', member: n.id }, m).ok, 'a soldier does not place others'); assert.ok(!o({ type: 'serve_unit' }, boss).ok); assert.ok(!o({ type: 'serve_unit' }, g).ok, 'the general already leads');
+  const other = a.units.find((u) => u.id !== s.unit); assert.ok(o({ type: 'serve_unit', member: m.id, unit: other.id }, g).ok); assert.equal(postOf(w, f, m).unit, other.id); assert.equal(a.units.filter((u) => u.men?.includes(m.id)).length, 1);
+  assert.ok(o({ type: 'merge_units', unit: s.unit, with: other.id }, g).ok); assert.equal(postOf(w, f, m).unit, s.unit);
+  const d = o({ type: 'detach_unit', unit: s.unit }, g); assert.ok(d.ok, d.reason); assert.equal(postOf(w, f, m).army, d.army);
+  assert.ok(o({ type: 'serve_unit' }, n).ok); assert.ok(issueOrder(w, f.id, { type: 'join_armies', army: a.id, with: d.army, actor: boss.id }).ok); assert.equal(postOf(w, f, m).army, a.id); assert.equal(postOf(w, f, n).army, a.id);
+  const back = deserialize(serialize(w)); assert.equal(postOf(back, back.factions.get(f.id), m).as, 'soldier', 'it is saved with the world');
+  assert.ok(o({ type: 'serve_unit', on: false }, m).ok); assert.equal(postOf(w, f, m), null); assert.ok(!o({ type: 'serve_unit', on: false }, m).ok);
+  const u = a.units[0]; assert.ok(o({ type: 'serve_unit', unit: u.id }, m).ok); assert.ok(o({ type: 'lead_unit', unit: u.id, member: m.id }, g).ok); assert.equal(postOf(w, f, m).as, 'leader'); assert.ok(!u.men.includes(m.id));
+  w.armies.delete(a.id); assert.equal(postOf(w, f, m), null);
+});
+
+test('the Discord application comes from a file that may appear, change or be wrong', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aow-')), file = path.join(dir, 'discord.json'), read = discordFrom(file), err = console.error; let t = 1e9; console.error = () => {};
+  const put = (x) => { fs.writeFileSync(file, typeof x === 'string' ? x : JSON.stringify(x)); t += 10; fs.utimesSync(file, t, t); return read(); };
+  try {
+    assert.equal(read(), null); assert.deepEqual(put({ app: '123456789012345678' }), { app: '123456789012345678', map: null, image: null });
+    assert.deepEqual(put({ app: '123456789012345678', map: 'https://example.org/map', image: 'banner' }), { app: '123456789012345678', map: 'https://example.org/map', image: 'banner' });
+    assert.equal(put({ app: '123456789012345678', map: 'http://example.org' }).map, null); assert.equal(put({ app: '123456789012345678', map: 'javascript:alert(1)' }).map, null);
+    for (const bad of ['{', { app: 123 }, { app: 'x' }, {}, 'null']) assert.equal(put(bad), null);
+    put({ app: '123456789012345678' }); fs.rmSync(file); assert.equal(read(), null);
+  } finally { console.error = err; fs.rmSync(dir, { recursive: true }); }
 });

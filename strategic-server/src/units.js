@@ -49,7 +49,17 @@ export function settleUnits(army) {
     army.units.forEach((u, i) => { u.n = Math.max(0, u.n + (diff * w[i]) / t); }); have = army.units.reduce((a, u) => a + u.n, 0);
   }
   const k = have > 0 ? army.troops / have : 1; for (const u of army.units) u.n *= k;
-  while (army.units.length > 1) { const i = army.units.findIndex((u) => u.n < 2); if (i < 0) break; const [u] = army.units.splice(i, 1); army.units.reduce((a, b) => (b.n < a.n ? b : a)).n += u.n; }
+  while (army.units.length > 1) { const i = army.units.findIndex((u) => u.n < 2); if (i < 0) break; const [u] = army.units.splice(i, 1), to = army.units.reduce((a, b) => (b.n < a.n ? b : a)); to.n += u.n; takeIn(to, u.men); }
+}
+// Members who serve in a unit without leading it: men, a list of member ids. The troops are counted apart.
+function takeIn(u, men) { if (men?.length) u.men = [...new Set([...(u.men ?? []), ...men])]; }
+const leave = (w, f, id) => { for (const a of armiesOf(w, f.id)) for (const u of a.units ?? []) if (u.men?.includes(id)) u.men = u.men.filter((x) => x !== id); };
+// Where somebody serves: the army they lead, the unit they lead, or the unit they are in. null: nowhere.
+export function postOf(w, f, m) {
+  const show = (as, a, u) => ({ as, army: a.id, armyName: a.name ?? null, unit: u?.id ?? null, name: u ? u.name : a.name ?? null, type: sizeOf(u ? u.n : a.troops).type, troops: Math.round(u ? u.n : a.troops), site: a.site });
+  const all = armiesOf(w, f.id), led = all.find((a) => a.general === m.id); if (led) return show('general', led);
+  for (const as of ['leader', 'soldier']) for (const a of all) { const u = a.units?.find((x) => (as === 'leader' ? x.leader.member === m.id : x.men?.includes(m.id))); if (u) return show(as, a, u); }
+  return null;
 }
 const skillOf = (f, u) => { const m = u.leader.member != null ? memberOf(f, u.leader.member) : null; return m && !m.jail ? m.skill : u.leader.skill; };
 export function tactics(f, army) {
@@ -84,7 +94,7 @@ export function dispatchCommander(w, f, m, army) {
 // Whole numbers for people to read, that still add up to the army.
 export function showUnits(f, army) {
   const list = unitsOf(army), total = Math.round(army.troops), n = list.map((u) => Math.floor(u.n)); let left = total - n.reduce((a, b) => a + b, 0); for (let i = 0; left > 0 && n.length; i = (i + 1) % n.length, left--) n[i]++;
-  return list.map((u, i) => { const z = sizeOf(n[i]), m = u.leader.member != null ? memberOf(f, u.leader.member) : null; return { id: u.id, name: u.name, type: z.type, troops: n[i], order: u.order, special: u.special, leader: { title: z.lead, name: m ? m.name : u.leader.name, member: m ? m.id : null } }; });
+  return list.map((u, i) => { const z = sizeOf(n[i]), m = u.leader.member != null ? memberOf(f, u.leader.member) : null; return { id: u.id, name: u.name, type: z.type, troops: n[i], order: u.order, special: u.special, leader: { title: z.lead, name: m ? m.name : u.leader.name, member: m ? m.id : null }, men: (u.men ?? []).map((id) => memberOf(f, id)).filter(Boolean).map((x) => ({ id: x.id, name: x.name })) }; });
 }
 
 // ───────────── Orders ─────────────
@@ -99,19 +109,29 @@ export const UNIT_COMMANDS = {
     if (!UNIT_ORDERS[o.order]) return fail(`order: ${Object.keys(UNIT_ORDERS).join(', ')}`); for (const x of u ? [u] : a.units) x.order = o.order; return { ok: true };
   }),
   name_unit: needUnit((w, f, m, o, a, u) => { if (!o.name) return fail('what name?'); u.name = String(o.name).slice(0, 30); return { ok: true }; }),
-  lead_unit: needUnit((w, f, m, o, a, u) => { const t = memberOf(f, o.member); if (!t || t.jail || t.rank === 'ruler' || t.mission != null || minor(w, t)) return fail('that person cannot lead a unit'); if (armiesOf(w, f.id).some((x) => x.general === t.id || x.units?.some((y) => y.leader.member === t.id))) return fail('they already lead troops'); u.leader = { ...u.leader, member: t.id }; return { ok: true }; }),
+  lead_unit: needUnit((w, f, m, o, a, u) => { const t = memberOf(f, o.member); if (!t || t.jail || t.rank === 'ruler' || t.mission != null || minor(w, t)) return fail('that person cannot lead a unit'); if (armiesOf(w, f.id).some((x) => x.general === t.id || x.units?.some((y) => y.leader.member === t.id))) return fail('they already lead troops'); u.leader = { ...u.leader, member: t.id }; leave(w, f, t.id); return { ok: true }; }),
+  // Serve in a unit. Anybody may join one or leave it themselves; a commander also places others. Without a unit: the smallest one.
+  serve_unit: (w, f, m, o) => {
+    const t = o.member == null ? m : memberOf(f, o.member); if (!t) return fail('unknown person');
+    if (o.on === false) { const p = postOf(w, f, t); if (p?.as !== 'soldier') return fail('they serve in no unit'); if (t !== m && !commands(f, m, w.armies.get(p.army))) return fail('you do not command that army'); leave(w, f, t.id); return { ok: true }; }
+    const a = own(w, f, o.army); if (!a) return fail('not one of your armies'); if (t !== m && !commands(f, m, a)) return fail('you do not command that army');
+    if (t.jail || t.rank === 'ruler' || t.house === 'empress' || t.mission != null || minor(w, t)) return fail('that person cannot serve now');
+    if (['general', 'leader'].includes(postOf(w, f, t)?.as)) return fail('they already lead troops');
+    unitsOf(a); settleUnits(a); const u = o.unit == null ? a.units.reduce((x, y) => (y.n < x.n ? y : x)) : a.units.find((x) => x.id === o.unit); if (!u) return fail('no such unit');
+    leave(w, f, t.id); takeIn(u, [t.id]); return { ok: true, unit: u.id };
+  },
   special_unit: needUnit((w, f, m, o, a, u) => { if (u.n >= 6) return fail('special forces are sections of 2 to 5: split the unit first'); if (o.on !== false && a.units.filter((x) => x.special).length >= 2) return fail('two sections of special forces at most'); u.special = o.on !== false; return { ok: true }; }),
   split_unit: needUnit((w, f, m, o, a, u) => {
     const n = Math.floor(o.amount ?? u.n / 2); if (a.units.length >= MAX_UNITS) return fail(`at most ${MAX_UNITS} units`); if (!(n >= 2) || u.n - n < 2) return fail('both parts need at least 2 troops');
     const x = newUnit(a, n, a.units.length, makeRng(a.id * 104729 + (a.nextUnit || 0))); x.order = u.order; u.n -= n; a.units.push(x); return { ok: true, unit: x.id };
   }),
-  merge_units: needUnit((w, f, m, o, a, u) => { const v = a.units.find((x) => x.id === o.with); if (!v || v === u) return fail('with which unit?'); u.n += v.n; u.special = u.special && u.n < 6; a.units.splice(a.units.indexOf(v), 1); return { ok: true }; }),
+  merge_units: needUnit((w, f, m, o, a, u) => { const v = a.units.find((x) => x.id === o.with); if (!v || v === u) return fail('with which unit?'); u.n += v.n; takeIn(u, v.men); u.special = u.special && u.n < 6; a.units.splice(a.units.indexOf(v), 1); return { ok: true }; }),
   detach_unit: needUnit((w, f, m, o, a, u) => { // the unit marches on its own from here
     if (a.units.length < 2) return fail('it is the whole army'); if (u.n < 3) return fail('too few to march alone'); if (armiesOf(w, f.id).filter((x) => x.detached).length >= MAX_DETACHED) return fail(`at most ${MAX_DETACHED} detachments`);
     const n = u.n, share = n / a.troops, elite = (a.elite || 0) * share; a.units.splice(a.units.indexOf(u), 1); a.troops -= n; if (a.elite) a.elite -= elite;
-    const t = u.leader.member, b = { id: w.nextArmyId++, faction: f.id, general: t, troops: n, morale: a.morale, supply: Math.min(a.supply, 12), site: a.site, path: [], progress: 0, mission: 'idle', target: null, born: w.tick, idleSince: w.tick, fought: 0, detached: true, name: u.name, ...(elite ? { elite } : {}) }; w.armies.set(b.id, b); return { ok: true, army: b.id };
+    const t = u.leader.member, b = { id: w.nextArmyId++, faction: f.id, general: t, troops: n, morale: a.morale, supply: Math.min(a.supply, 12), site: a.site, path: [], progress: 0, mission: 'idle', target: null, born: w.tick, idleSince: w.tick, fought: 0, detached: true, name: u.name, ...(elite ? { elite } : {}) }; w.armies.set(b.id, b); if (u.men?.length) takeIn(unitsOf(b)[0], u.men); return { ok: true, army: b.id };
   }),
-  join_armies: (w, f, m, o) => { const a = own(w, f, o.army), b = own(w, f, o.with); if (!a || !b || a === b) return fail('two of your armies'); if (a.site !== b.site || a.path.length || b.path.length) return fail('both must stand at the same place'); if (!commands(f, m, a)) return fail('you do not command that army'); const t = a.troops + b.troops; a.morale = (a.morale * a.troops + b.morale * b.troops) / t; a.supply = (a.supply * a.troops + b.supply * b.troops) / t; a.troops = t; if (b.elite) a.elite = (a.elite || 0) + b.elite; a.units = null; if (a.general == null) a.general = b.general; w.armies.delete(b.id); return { ok: true, troops: Math.round(t) }; },
+  join_armies: (w, f, m, o) => { const a = own(w, f, o.army), b = own(w, f, o.with); if (!a || !b || a === b) return fail('two of your armies'); if (a.site !== b.site || a.path.length || b.path.length) return fail('both must stand at the same place'); if (!commands(f, m, a)) return fail('you do not command that army'); const t = a.troops + b.troops; a.morale = (a.morale * a.troops + b.morale * b.troops) / t; a.supply = (a.supply * a.troops + b.supply * b.troops) / t; a.troops = t; if (b.elite) a.elite = (a.elite || 0) + b.elite; const men = [a, b].flatMap((x) => (x.units ?? []).flatMap((u) => u.men ?? [])); a.units = null; if (a.general == null) a.general = b.general; if (men.length) takeIn(unitsOf(a)[0], men); w.armies.delete(b.id); return { ok: true, troops: Math.round(t) }; },
   send_commander: (w, f, m, o) => { const a = own(w, f, o.army), t = memberOf(f, o.member); if (!a) return fail('not one of your armies'); if (m.rank !== 'ruler' && m !== t) return fail('only the emperor sends the high commanders'); if (!t || !['field_commander', 'cavalry_general'].includes(t.office) || t.jail) return fail('only the High Field Commander or the General of Cavalry go between armies'); return dispatchCommander(w, f, t, a); },
 };
 export const aiCommanders = (w, f) => { // the emperor sends the high commanders where the fighting is

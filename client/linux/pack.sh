@@ -20,6 +20,6 @@ python3 "$here/rename.py" "$out/files"
 curl -fsSL -o "$out/LICENSE.KenshiMP" "https://raw.githubusercontent.com/NerChyS/Kenshi_mp/$commit/LICENSE"
 cp "$here/../battlemap/build/KenshiAoW.dll" "$out/files/"
 cp /usr/share/doc/fonts-dejavu-core/copyright "$out/LICENSE.DejaVu-fonts"   # built into KenshiAoW.dll
-cp "$here/install.sh" "$out/"
+cp "$here/install.sh" "$here/aow-discord.py" "$out/"
 if [ -n "${SERVER:-}" ]; then [[ "$SERVER" =~ ^[A-Za-z0-9.-]+:[0-9]{2,5}$ ]] || { echo "SERVER must be address:port"; exit 2; }; echo "$SERVER" > "$out/server"; fi
 echo "ready: $out"

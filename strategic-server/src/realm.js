@@ -6,7 +6,7 @@ import { armiesOf, maxArmies, hopCost } from './armies.js';
 import { OFFICES, EDICTS, RECRUITMENT, MOVEMENTS, PROPOSALS, IMPERIAL, PROCLAIM_AT, ageOf, styleOf, isSovereign, regentOf, heirOf, priceLevel, edictCost, expandCost, wording, likes, minor } from './empire.js';
 import { SECRETS, plotOf, bandsNear, bandPrice, tribePrice } from './intrigue.js';
 import { COLONIAL, coloniesOf, officer, leak, newlyTaken, peopleOf } from './colonies.js';
-import { UNIT_COMMANDS, UNIT_ORDERS, SIZES, sizeOf, showUnits, unitsOf, settleUnits, commands, inPerson } from './units.js';
+import { postOf, UNIT_COMMANDS, UNIT_ORDERS, SIZES, sizeOf, showUnits, unitsOf, settleUnits, commands, inPerson } from './units.js';
 
 const R = Math.round, pct = (v) => R(100 * v), PLOTTING = ['conspire', 'join_plot', 'fund_plot', 'rise', 'leave_plot'];
 export const CHOICES = { orders: Object.keys(UNIT_ORDERS), methods: Object.keys(RECRUITMENT), movements: MOVEMENTS, proposals: PROPOSALS, sizes: SIZES.map((s) => ({ type: s.type, from: s.from, leader: s.lead, second: s.second ?? null })) };
@@ -21,6 +21,7 @@ export function mayGive(w, f, m) {
   }).map(([k]) => k);
   if (['ruler', 'marshal'].includes(m.rank) || m.office === 'field_commander') out.push('raise_army');
   if (armiesOf(w, f.id).some((a) => commands(f, m, a))) out.push('march_army', 'retreat_army', 'disband_army', ...Object.keys(UNIT_COMMANDS));
+  else if (m.rank !== 'ruler' && armiesOf(w, f.id).length) out.push('serve_unit'); // not a commander, but may join a unit
   return out;
 }
 
@@ -63,7 +64,7 @@ export function realmOf(w, f, m) {
   const order = (x) => RANK_LEVEL[x.rank] * 100 + (x.office ? 50 - OFFICES[x.office].grade : 0) + (x.house ? 20 : 0);
   return {
     day: w.tick,
-    you: { member: m.id, name: m.name, rank: m.rank, office: m.office ?? null, style: styleOf(w, f, m), sovereign: isSovereign(w, f, m), jailed: m.jail ? { until: m.jail.until, offence: m.jail.offence } : null, may },
+    you: { member: m.id, name: m.name, rank: m.rank, office: m.office ?? null, style: styleOf(w, f, m), sovereign: isSovereign(w, f, m), jailed: m.jail ? { until: m.jail.until, offence: m.jail.offence } : null, post: postOf(w, f, m), may },
     nation: { id: f.id, name: f.name, rank: rankOf(own.length), leader: f.leader, treasury: R(f.treasury), cohesion: R(f.cohesion), justice: R(f.justice), places: own.length, capital: f.capital, laws: f.laws, memberCap: memberCap(w, f), maxArmies: maxArmies(w, f), inPerson: inPerson(w, f), proclaimAt: PROCLAIM_AT },
     empire: f.empire ? showEmpire(w, f) : null,
     people: [...f.members].sort((a, b) => order(b) - order(a) || a.id - b.id).map((x) => ({

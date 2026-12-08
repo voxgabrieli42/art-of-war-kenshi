@@ -7,7 +7,7 @@ import { saveToFile, loadFromFile } from './persist.js';
 import { Bridge, loadOrCreateKey, markEveryoneOffline, parseMap, normalizeMap, suggestMap, DEFAULT_MAP, cleanOrder } from './bridge.js';
 import { startBridgeServer } from './bridge-tcp.js';
 import { startMapServer } from './mapapi.js';
-import { Players, ensureSeason, carryPlayers, announceEnd, SEASON_DAYS } from './players.js';
+import { Players, discordFrom, ensureSeason, carryPlayers, announceEnd, SEASON_DAYS } from './players.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4040);
@@ -48,7 +48,7 @@ if (process.env.BRIDGE !== '0') {
   bridge.mapFile = mapFile;
   startBridgeServer(bridge, { host: BRIDGE_HOST, port: BRIDGE_PORT }).on('listening', () => console.log(`bridge listening on ${BRIDGE_HOST}:${BRIDGE_PORT} (shared key: ${keyFile})`));
 }
-const players = bridge ? new Players({ getWorld: () => world, bridge }) : null;
+const players = bridge ? new Players({ getWorld: () => world, bridge, discord: discordFrom(path.join(path.dirname(SAVE_FILE), 'discord.json')) }) : null;
 // The live map (/v1/...) that the in-game Battle Map reads. MAP_API=0 turns it off; MAP_HOST exposes it to players.
 if (process.env.MAP_API !== '0') {
   const host = process.env.MAP_HOST || '127.0.0.1', port = Number(process.env.MAP_PORT || 4043);

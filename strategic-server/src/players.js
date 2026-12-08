@@ -1,10 +1,14 @@
 // Who plays, and for how long: the characters of each player, their first faction, and the season the world lives in.
 // The in-game plugin asks for this when a player joins the server (GET /v1/me, POST /v1/play on the map port).
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { BridgeError, cleanName } from './bridge.js';
 import { log } from './sim.js';
 import { titleOf } from './hierarchy.js';
 import { realmOf } from './realm.js';
+import { OFFICES, nobleStyle } from './empire.js';
+import { postOf } from './units.js';
+import { REGIONS, regionOf } from './mapapi.js';
 
 export const SEASON_DAYS = 63, MAX_CHARACTERS = 8;
 const DAY = 86400000, HOUR = 3600000;
@@ -40,7 +44,7 @@ export function announceEnd(w, now = Date.now()) { // tell everybody a day, an h
 
 // ───────────── Characters ─────────────
 export class Players {
-  constructor({ getWorld, bridge, now = Date.now }) { this.getWorld = getWorld; this.bridge = bridge; this.now = now; }
+  constructor({ getWorld, bridge, now = Date.now, discord = () => null }) { this.getWorld = getWorld; this.bridge = bridge; this.now = now; this.discord = discord; }
 
   #account(name, token) {
     need(typeof token === 'string' && /^[0-9a-f]{64}$/.test(token), 'bad_key', 'a 64-character hex key is required');
@@ -74,7 +78,20 @@ export class Players {
 
   me(name, token) {
     const w = this.getWorld(), a = this.#account(name, token); if (a) this.#sync(w, a);
-    return { season: this.season(), player: { name, online: !!a?.online }, character: a?.character ?? null, characters: (a?.characters ?? []).map((c) => this.#show(w, c)), most: MAX_CHARACTERS };
+    return { season: this.season(), player: { name, online: !!a?.online }, character: a?.character ?? null, characters: (a?.characters ?? []).map((c) => this.#show(w, c)), most: MAX_CHARACTERS, you: a?.online && a.key ? this.#you(w, a) : null, discord: this.discord() };
+  }
+
+  // What the player's own card, the map and Discord show. Only the owner of the name gets it, and of the others only players of the same nation.
+  #seat(a) { const f = a.faction != null ? this.getWorld().factions.get(a.faction) : null, m = f?.members.find((x) => x.id === a.member); return m ? { f, m } : null; }
+  #role(w, { f, m }) { return m.rank === 'ruler' ? titleOf(f, w.sites.filter((s) => s.owner === f.id).length) : m.office ? OFFICES[m.office].name : m.rank; }
+  #hero(a) { return a.characters?.find((c) => c.id === a.character)?.name ?? a.name; }
+  #you(w, a) {
+    const s = this.#seat(a), p = this.bridge.whereIs(w, a), owner = p?.site.owner != null ? w.factions.get(p.site.owner) : null;
+    return {
+      name: this.#hero(a), faction: s ? { id: s.f.id, name: s.f.name } : null, role: s ? this.#role(w, s) : null, noble: s ? nobleStyle(w, s.f, s.m) : null, house: s?.m.house && s.f.empire ? s.f.empire.dynasty : null, jailed: !!s?.m.jail, post: s ? postOf(w, s.f, s.m) : null,
+      place: p ? { x: p.x, y: p.y, site: p.site.id, name: p.site.name, region: REGIONS[regionOf(w, p.site)].name, owner: owner ? { id: owner.id, name: owner.name } : null, relation: p.relation } : null,
+      friends: s ? [...w.accounts.values()].filter((b) => b !== a && b.online && b.faction === a.faction).map((b) => ({ b, q: this.#seat(b), at: this.bridge.whereIs(w, b) })).filter((x) => x.q && x.at).map(({ b, q, at }) => ({ name: this.#hero(b), role: this.#role(w, q), x: at.x, y: at.y })) : [],
+    };
   }
 
   // { name, character: id | null, newName, faction: { choice: 'keep' | 'none' | 'join' | 'found', id, name } }
@@ -120,6 +137,22 @@ export class Players {
   }
 
   forget(uid) { const a = this.getWorld().accounts?.get(uid); if (a) a.key = null; return !!a; } // a player who lost their key: the next one to connect with the name owns it
+}
+
+// Discord Rich Presence: { "app": "<application id>", "map": "https://…", "image": "<art asset>" }. Only app is needed. The id is public, not a secret.
+// The file is read again when it changes, so it can be added while the server runs.
+export function discordFrom(file) {
+  let at = null, value = null;
+  return () => {
+    let t; try { t = fs.statSync(file).mtimeMs; } catch { at = null; return (value = null); }
+    if (t === at) return value;
+    at = t; value = null;
+    try {
+      const j = JSON.parse(fs.readFileSync(file, 'utf8')); if (typeof j.app !== 'string' || !/^\d{17,20}$/.test(j.app)) throw new Error('"app" must be the application id, 17 to 20 digits, in quotes');
+      value = { app: j.app, map: typeof j.map === 'string' && /^https:\/\/[^\s"<>]{4,400}$/.test(j.map) ? j.map : null, image: typeof j.image === 'string' && /^[\w:/.-]{1,200}$/.test(j.image) ? j.image : null };
+    } catch (e) { console.error(`ignoring ${file}: ${e.message}`); }
+    return value;
+  };
 }
 
 // Where new characters begin: The Hub, in Kenshi units (from KenshiMP's own test notes). A nation founded on joining starts on the nearest free land.

@@ -29,6 +29,17 @@ int main(int argc, char** argv) {
   save("1-map"); ui.move(W / 3, H / 2); save("1b-hover"); ui.key(Key::Next); save("2-event"); ui.key(Key::Fit); ui.wheel(W / 3, H / 2, 5); save("3-zoom"); ui.press(W / 3, H / 2); ui.move(W / 3 + 60, H / 2 + 30); save("4-drag"); ui.release();
   ui.key(Key::Fit); ui.key(Key::Tab); save("5-factions"); if (first.factions.size() > 2) ui.pick(first.factions[2].id); save("6-faction"); ui.key(Key::Tab); save("7-selected");
 
+  // the player's own card, and what Discord is told
+  const std::string meText = R"({"season":{"n":1,"secondsLeft":5400000},"player":{"name":"Cao","online":true},"character":2,"characters":[],"discord":{"app":"123456789012345678","map":"https://example.org/map","image":"banner"},"you":{"name":"Cao Cao","faction":{"id":4,"name":"The Wei"},"role":"Counsellor-in-chief","noble":"Duke of Goldmere","house":null,"jailed":false,
+    "post":{"as":"soldier","army":3,"unit":2,"name":"3","type":"squad","troops":9},"place":{"x":430,"y":520,"site":7,"name":"Goldmere","region":"Heartland","owner":{"id":4,"name":"The Wei"},"relation":"own"},"friends":[{"name":"Xiahou Dun","role":"marshal","x":500,"y":610},{"name":"Dian Wei","role":"member","x":300,"y":300}]}})";
+  { Lobby q = parseLobby(meText); auto need = [](bool ok, const char* what) { if (!ok) { std::printf("discord: %s\n", what); std::exit(1); } }; Words es, en; es.es = true; ui.show(0); ui.key(Key::Fit); ui.pick(-1); ui.setLobby(q); ui.setShare(Share::All, Link::Open); save("7b-you");
+    auto a = activity(es, q, true, Share::All, 1000); need(a["details"] == "Consejero jefe · Duque de Goldmere · The Wei", "details"); need(a["state"] == "Cerca de Goldmere · Escuadra 3", "state"); need(a["timestamps"]["start"] == 1000 && a["buttons"][0]["url"] == "https://example.org/map" && a["assets"]["large_image"] == "banner", "parts");
+    a = activity(en, q, true, Share::NoPlace, 1000); need(a["state"] == "Squad 3" && dump(a).find("Near") == std::string::npos && dump(a).find("Heartland") == std::string::npos, "the position is kept back"); need(activity(es, q, true, Share::Off, 1).is_null(), "off"); need(activity(es, q, false, Share::All, 0)["details"] == "Eligiendo personaje", "menu");
+    Lobby z = q; z.app.clear(); need(activity(es, z, true, Share::All, 1).is_null(), "no application"); z = q; z.you.role = z.you.noble = "Emperor"; z.you.house = "Cao"; z.you.post = "general"; z.you.unit.clear(); z.you.unitType = "brigade"; a = activity(es, z, true, Share::All, 1); need(a["details"] == "Emperador · Casa de Cao · The Wei" && a["state"] == "Cerca de Goldmere · Al mando de Brigada", "emperor");
+    ui.setLobby(z); ui.setShare(Share::NoPlace, Link::None); save("7c-emperor"); z = q; z.you.nation = std::string(300, 'x') + "ñ"; need(dump(activity(es, z, true, Share::All, 1)["details"]).size() < 140, "too long"); z = {}; z.online = true; z.app = q.app; need(!activity(es, z, true, Share::All, 1).is_null(), "no character");
+    std::string bad = meText; bad.replace(bad.find("https://"), 8, "file:///"); need(parseLobby(bad).map.empty(), "an odd address was accepted"); bad = meText; bad.replace(bad.find("1234567890"), 4, "../x"); need(parseLobby(bad).app.empty(), "an odd application was accepted");
+    std::string in = hello("1") + setActivity(a, 7, 1).substr(0, 20), body; uint32_t op; need(takeFrame(in, op, body) && op == HELLO && !takeFrame(in, op, body), "frames"); bool threw = false; in = "HTTP/1.1 400 Bad"; try { takeFrame(in, op, body); } catch (const std::exception&) { threw = true; } need(threw, "something that is not Discord"); ui.setLobby({}); std::printf("discord texts are right\n"); }
+
   // joining the server
   ui.show(2); Game g; g.can = true; ui.setGame(g); save("8-offline"); Lobby l = parseLobby(R"({"season":{"n":1,"secondsLeft":5400000},"player":{"name":"Cao Cao","online":true},"character":2,"most":8,"characters":[
     {"id":2,"name":"Cao Cao","save":"AoW-3fa2bc-2-Cao-Cao","faction":{"id":4,"name":"The Wei"},"rank":"ruler","title":"King","played":1},{"id":3,"name":"José Ñandú","save":"AoW-3fa2bc-3","faction":null},{"id":4,"name":"Bad","save":"..\\..\\x"},{"id":5,"name":"A very long name to see how it fits in the card, really long","save":"AoW-3fa2bc-5-A","faction":{"id":1,"name":"The Extraordinarily Long Confederation of the Southern Wastes"},"rank":"member"}]})");
@@ -61,13 +72,23 @@ int main(int argc, char** argv) {
           take(a); } } }
     std::printf("orders that a button gives (%zu):", given.size()); for (const std::string& g_ : given) std::printf(" %s", g_.c_str()); std::printf("\n");
     for (const J& o : realm.data["you"]["may"]) if (o.is_string() && !given.count(o.get<std::string>())) std::printf("  no button reached for: %s\n", o.get<std::string>().c_str());
+    if (!realm.data["armies"].empty()) { // somebody without a command, who may only join a unit or leave it
+      Realm q = realm; q.reply = 0; q.data["you"]["may"] = J::array({"serve_unit"}); for (J& a : q.data["armies"]) a["yours"] = false;
+      J& a = q.data["armies"][0]; if (!a["units"].empty()) { a["units"][0]["men"] = J::array(); a["units"][0]["men"].push_back({{"id", 1}, {"name", "Dian Wei"}}); } q.data["you"]["post"] = {{"as", "soldier"}, {"army", a["id"]}}; std::set<std::string> can;
+      for (int pass = 0; pass < 2; pass++) {
+        auto page_ = [&] { ui.setRealm(q); ui.show(COMMAND); ui.draw(c); ui.key(Key(int(Key::Digit))); if (pass) ui.unit(1); ui.draw(c); }; page_(); if (pass) save("28-soldier"); const auto spots = ui.areas();
+        for (const auto& s : spots) { page_(); if (ui.press(s.first, s.second) == Action::Order) for (const std::string& o : ui.orders) { const J j = J::parse(o); can.insert(detail::str(j, "type") + (j.contains("on") ? " off" : j.contains("unit") ? " unit" : " army")); } ui.release(); }
+      }
+      if (can != std::set<std::string>{"serve_unit off", "serve_unit unit", "serve_unit army"}) { std::printf("a soldier's buttons are wrong:"); for (const std::string& s : can) std::printf(" [%s]", s.c_str()); std::printf("\n"); return 1; }
+      ui.setRealm(realm);
+    }
   }
 
   std::mt19937 r(7); int closed = 0; // a careless player
   for (int i = 0; i < 1500; i++) {
     const int x = int(r() % (W + 200)) - 100, y = int(r() % (H + 200)) - 100;
     switch (r() % 6) { case 5: ui.command(x, y); break; case 0: closed += ui.press(x, y, r() % 2) == Action::Close; break; case 1: ui.release(); break; case 2: ui.move(x, y); break; case 3: ui.wheel(x, y, int(r() % 9) - 4); break; default: if (r() % 3) ui.key(Key(r() % 24)); else ui.type(uint32_t(r() % 3000)); }
-    if (i % 50 == 0) { Lobby q = l; if (i % 100) q.characters.resize(r() % 4); q.online = r() % 4; ui.setLobby(q); Game p = g; p.menu = r() % 4; p.editing = r() % 2; p.entering = r() % 9 == 0; ui.setGame(p); ui.draw(c); }
+    if (i % 50 == 0) { Lobby q = l; if (i % 150) q.you = parseLobby(meText).you; q.you.x = float(r() % 3000) - 1000; if (i % 100) q.characters.resize(r() % 4); q.online = r() % 4; ui.setLobby(q); Game p = g; p.menu = r() % 4; p.editing = r() % 2; p.entering = r() % 9 == 0; ui.setGame(p); ui.draw(c); }
     if (i % 12 == 0) ui.draw(c);
     if (i % 300 == 0) { World v = first; if (i % 600) { v.factions.clear(); v.index.clear(); v.events.clear(); } ui.setWorld(v); }
   }

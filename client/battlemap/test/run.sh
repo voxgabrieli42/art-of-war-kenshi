@@ -2,7 +2,7 @@
 # Run the real plugin in a stand-in game under Wine, press keys and click, and check what the game and the player see.
 # Usage: [ONLY=join] test/run.sh [screenshot folder]       (needs wine64, xvfb, xdotool, imagemagick, node)
 set -euo pipefail
-cd "$(dirname "$0")/.."; make all build/host.exe > /dev/null
+cd "$(dirname "$0")/.."; make all build/host.exe build/discord.exe > /dev/null
 out=${1:-$PWD/build/shots}; mkdir -p "$out"; w=$(mktemp -d); port=4093; pids=()
 cleanup() { kill "${pids[@]}" 2>/dev/null || true; WINEPREFIX="$w/prefix" wineserver -k 2>/dev/null || true; wait 2>/dev/null || true; rm -rf "$w"; }
 trap cleanup EXIT
@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import { createWorld, run, step } from '$PWD/../../strategic-server/src/sim.js';
 import { startMapServer } from '$PWD/../../strategic-server/src/mapapi.js';
 import { Bridge, PROTOCOL, proofFor } from '$PWD/../../strategic-server/src/bridge.js';
-import { Players, ensureSeason } from '$PWD/../../strategic-server/src/players.js';
+import { Players, discordFrom, ensureSeason } from '$PWD/../../strategic-server/src/players.js';
 const w = run(createWorld({ seed: 4, startFactions: 6, bots: 12 }), 700), key = 'ab'.repeat(32), sent = []; ensureSeason(w); setInterval(() => step(w), 3000);
 const bridge = new Bridge({ getWorld: () => w, key }), s = bridge.connect({ send: (m) => sent.push(m), close() {} }); bridge.receive(s, { t: 'auth', v: PROTOCOL, id: 'g', proof: proofFor(key, sent[0].nonce, 'g') });
 let on = ''; setInterval(() => { // a player is connected while the file "online" exists; it may say who
@@ -21,10 +21,11 @@ let on = ''; setInterval(() => { // a player is connected while the file "online
   if (on) bridge.receive(s, { t: 'player_leave', uid: 'kmp:' + on }); on = now; if (on) bridge.receive(s, { t: 'player_join', uid: 'kmp:' + on, name: on, x: 0, z: 0 });
 }, 200);
 setInterval(() => { if (!fs.existsSync('$w/muster')) return; fs.unlinkSync('$w/muster'); const f = w.factions.get(w.accounts.get('kmp:Tester').faction); f.treasury = 900; w.sites[f.capital].garrison = 60; }, 200);
-startMapServer({ getWorld: () => w, players: new Players({ getWorld: () => w, bridge }), port: $port });
+setInterval(() => { const a = w.accounts?.get('kmp:Tester'), f = a && w.factions.get(a.faction); if (!f || !fs.existsSync('$w/walk')) return; const p = bridge.toGame(w, w.sites[f.capital]); bridge.receive(s, { t: 'positions', list: [{ uid: 'kmp:Tester', x: p.x, z: p.z }] }); }, 500);
+startMapServer({ getWorld: () => w, players: new Players({ getWorld: () => w, bridge, discord: discordFrom('$w/discord.json') }), port: $port });
 EOF
 node "$w/serve.mjs" & pids+=($!)
-wineboot -i > /dev/null 2>&1; mkdir "$w/game"; cp build/KenshiAoW.dll build/host.exe "$w/game/"; printf 'language=es\r\n' > "$w/game/settings.cfg"; printf 'server=127.0.0.1:%s\r\n' "$port" > "$w/game/KenshiAoW.cfg"
+wineboot -i > /dev/null 2>&1; mkdir "$w/game"; cp build/KenshiAoW.dll build/host.exe build/discord.exe "$w/game/"; printf 'language=es\r\n' > "$w/game/settings.cfg"; printf 'server=127.0.0.1:%s\r\n' "$port" > "$w/game/KenshiAoW.cfg"
 app=$(find "$w/prefix" -type d -path '*AppData/Roaming' | head -1); mkdir -p "$app/KenshiMP"; echo '{"playerName":"Tester","lastServer":"192.0.2.1"}' > "$app/KenshiMP/client.json"
 
 fails=0; log="$w/game/out.txt"
@@ -35,7 +36,7 @@ has() { if news | grep -qx -- "$2"; then ok "$1"; else bad "$1 (wanted '$2', got
 hasnt() { if news | grep -qE -- "$2"; then bad "$1 (got: $(news | tr '\n' ';'))"; else ok "$1"; fi; }
 pixel() { import -window root "$w/p.png" 2>/dev/null; convert "$w/p.png" -format "%[fx:int(255*p{$1,$2}.r)],%[fx:int(255*p{$1,$2}.g)],%[fx:int(255*p{$1,$2}.b)]" info:; }
 colour() { local p; p=$(pixel "$2" "$3"); if [ "$(awk -F, -v w="$4" 'function d(x){return x<0?-x:x}{split(w,q,",");print (d($1-q[1])<5&&d($2-q[2])<5&&d($3-q[3])<5)}' <<< "$p")" = "$5" ]; then ok "$1"; else bad "$1 (pixel $2,$3 is $p)"; fi; }
-game="140,107,63"; panel="21,28,36"
+game="140,107,63"; panel="21,28,36"; card="1114 819" # the Discord button of the player's card on the map
 
 formats="rgba bgra rgb10"; [ "${ONLY:-}" = join ] && formats=""
 for format in $formats; do
@@ -78,7 +79,20 @@ xdotool mousemove 800 440 click 1; sleep 0.8; import -window root "$out/command-
 did() { if tr -d '\r' < "$w/game/KenshiAoW.log" | grep -q "order $2: done"; then ok "$1"; else bad "$1 ($(grep 'order ' "$w/game/KenshiAoW.log" | tr -d '\r' | tr '\n' ';'))"; fi; }
 did "an army is raised in the Command tab" raise_army; xdotool key 1; sleep 1; xdotool mousemove 1350 690 click 1; sleep 1; did "its units get an order" unit_order
 mark; for at in {250,400,550,700,850,1000}" "{150,300,450,600,750}; do xdotool key 1; sleep 0.4; xdotool mousemove $at click 3; sleep 0.6; import -window root "$out/command-6-war.png"; xdotool mousemove 800 445 click 1; sleep 1.2; grep -q "march_army: done" "$w/game/KenshiAoW.log" && break; done; import -window root "$out/command-6-march.png"; did "the right button on a nation at peace declares war" declare_war; did "and the army marches" march_army; hasnt "the game sees none of it" "game|KMP"
-xdotool mousemove 555 24 click 1; sleep 3; import -window root "$out/command-7-government.png"; halt
+xdotool mousemove 555 24 click 1; sleep 3; import -window root "$out/command-7-government.png"
+
+echo "-- Discord"; p="$w/game/KenshiAoW.presence"; d="$w/game/discord.txt"; if [ -e "$p" ]; then bad "without an application nothing is written"; else ok "without an application nothing is written"; fi
+saw() { for _ in $(seq 44); do if grep -qE -- "$2" "$d"; then ok "$1"; return; fi; sleep 0.5; done; bad "$1 ($(cat "$d"))"; }
+echo '{"app":"123456789012345678","map":"https://example.org/map"}' > "$w/discord.json"; touch "$w/walk"; for _ in $(seq 30); do grep -q "Cerca de" "$p" 2>/dev/null && break; sleep 0.5; done
+if grep -qE '"details":"[^"]* · (Shu Han|Sin nación)".*"state":"Cerca de ' "$p"; then ok "no Discord to reach: the activity is left for the Linux helper"; else bad "the activity is left for the Linux helper ($(cat "$p"))"; fi
+xdotool mousemove 200 24 click 1; sleep 1.5; import -window root "$out/discord-1-card.png"
+(cd "$w/game" && exec wine discord.exe 90 > discord.txt 2>/dev/null) & pids+=($!); sleep 1
+saw "with Discord open the plugin greets it" '^0 .*"client_id":"123456789012345678"'; saw "and tells the nation and the place" 'SET_ACTIVITY.*"state":"Cerca de |"state":"Cerca de .*SET_ACTIVITY'; saw "with the map's address" '"url":"https://example.org/map"'; saw "it answers a ping" '^4 .*you there'
+sleep 1.5; if [ -e "$p" ]; then bad "then the file goes away"; else ok "then the file goes away"; fi
+before=$(wc -l < "$d"); xdotool mousemove $card click 1; sleep 3; import -window root "$out/discord-2-no-place.png"
+if [ "$(wc -l < "$d")" -gt "$before" ] && ! tail -1 "$d" | grep -q "Cerca de"; then ok "a click on the card hides the position"; else bad "a click on the card hides the position ($(tail -2 "$d"))"; fi
+xdotool mousemove $card click 1; saw "another click and Discord shows nothing" '^gone'; if [ "$(cat "$app/KenshiMP/aow-discord.txt")" = 0 ]; then ok "the choice is kept"; else bad "the choice is kept"; fi
+halt; rm -f "$w/walk"
 save=$(tr -d '\r' < "$log" | sed -n 's/^SAVE //p' | head -1)
 
 echo "== coming back with the same character"; rm -f "$w/online"; sleep 1; touch "$w/online"; start 140; for _ in $(seq 20); do [ "$(pixel 800 5)" = "$panel" ] && break; sleep 0.5; done; sleep 2; import -window root "$out/join-6-back.png"

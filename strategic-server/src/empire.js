@@ -68,6 +68,8 @@ export function regentOf(w, f) {
 }
 export const isSovereign = (w, f, m) => m.rank === 'ruler' || regentOf(w, f) === m;
 export const styleOf = (w, f, m) => (m.house === 'emperor' ? 'Emperor' : m.house === 'empress' ? 'Empress' : m.house === 'heir' ? 'Heir apparent' : m.fief != null && w.sites[m.fief] ? `${m.house ? 'Prince' : 'Duke'} of ${SN(w, m.fief)}` : m.house === 'prince' ? 'Prince' : m.house === 'kin' ? 'Kinsman of the emperor' : m.house === 'eunuch' ? 'Palace eunuch' : m.office ? OFFICES[m.office].name : m.rank);
+// Birth and land, apart from the work somebody does: null for a commoner.
+export const nobleStyle = (w, f, m) => (['emperor', 'empress', 'heir', 'prince', 'kin'].includes(m.house) || (m.fief != null && w.sites[m.fief]) ? styleOf(w, f, m) : null);
 export function clearCourt(m) { for (const k of ['house', 'office', 'fief', 'guard', 'warden', 'mission', 'colony']) delete m[k]; }
 
 // ───────────── Money ─────────────

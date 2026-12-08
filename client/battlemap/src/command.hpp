@@ -225,12 +225,18 @@ class Ui : public MapUi {
       if (can("send_commander")) l.push_back({t("Commander", "Comandante"), [this, k] { return start({{"type", "send_commander"}, {"army", k}}, {who("member", t("Who goes to take command?", "¿Quién va a tomar el mando?"), [](const J& p) { return str(p, "office") == "field_commander" || str(p, "office") == "cavalry_general"; })}); }});
       y += buttons(c, {x, y, w, 0}, l, 3) + u(6);
     }
-    const auto& us = list(a, "units"); const int foot = mine ? u(206) : 0, rh = u(50); head(c, x, y, t("UNITS", "UNIDADES") + std::string(" · ") + std::to_string(us.size())); if (!units_.empty()) small(c, {x + w - u(90), y - u(5), u(90), u(22)}, t("None", "Ninguna"), false, [this] { units_.clear(); return Action::None; }); y += u(22);
+    const bool join = !mine && can("serve_unit"); const auto& us = list(a, "units"); const int foot = mine ? u(206) : join ? u(70) : 0, rh = u(50); head(c, x, y, t("UNITS", "UNIDADES") + std::string(" · ") + std::to_string(us.size())); if (!units_.empty()) small(c, {x + w - u(90), y - u(5), u(90), u(22)}, t("None", "Ninguna"), false, [this] { units_.clear(); return Action::None; }); y += u(22);
     rows(c, {x - u(6), y, w + u(12), std::max(rh, bottom - foot - y)}, 2, int(us.size()), rh, [&](int i, Rect r) {
       const J& v = us[size_t(i)]; const int q = id(v); const std::string type = str(v, "type"), name = str(v, "name"); const J& ld = detail::at(v, "leader"); card(c, r, units_.count(q) > 0); const bool number = name.find_first_not_of("0123456789") == std::string::npos; const std::string full = (number ? words().of(UNIT, type) + " " + name : name) + (is(v, "special") ? " ★" : "");
       const int e = c.text(r.x + u(12), r.y + u(4), c.ellipsis(full, u(13), r.w / 2, true), u(13), rgb(is(v, "special") ? GOLD : TEXT), true); c.text(e + u(8), r.y + u(4), std::to_string(num(v, "troops")), u(13), rgb(GOLD), true); const std::string o = str(v, "order"); c.textRight(r.x + r.w - u(10), r.y + u(5), words().of(UNIT_ORDER, o), u(12), rgb(o == "assault" || o == "flank" ? RED : o == "line" ? DIM : GREEN), true);
-      c.text(r.x + u(12), r.y + u(23), c.ellipsis((number ? "" : words().of(UNIT, type) + " · ") + words().style(str(ld, "title")) + " " + str(ld, "name"), u(11), r.w - u(24)), u(11), rgb(DIM)); if (mine) hit(r, [this, q] { if (!units_.erase(q)) units_.insert(q); return Action::None; });
+      c.text(r.x + u(12), r.y + u(23), c.ellipsis((number ? "" : words().of(UNIT, type) + " · ") + words().style(str(ld, "title")) + " " + str(ld, "name") + men(v), u(11), r.w - u(24)), u(11), rgb(DIM)); if (join) hit(r, [this, q] { const bool was = units_.count(q) > 0; units_.clear(); if (!was) units_.insert(q); return Action::None; }); if (mine) hit(r, [this, q] { if (!units_.erase(q)) units_.insert(q); return Action::None; });
     });
+    if (join) { // a soldier picks where to serve
+      const J& p = detail::at(part("you"), "post"); const bool here = str(p, "as") == "soldier" && num(p, "army") == k; y = bottom - foot + u(8); std::vector<Do> l;
+      if (str(p, "as") != "leader" && str(p, "as") != "general") l.push_back({units_.empty() ? t("Join this army", "Alistarme en este ejército") : t("Join this unit", "Alistarme en esta unidad"), [this, k] { J o{{"type", "serve_unit"}, {"army", k}}; if (!units_.empty()) o["unit"] = *units_.begin(); return give(o); }});
+      if (here) l.push_back({t("Leave my unit", "Dejar mi unidad"), [this] { return give({{"type", "serve_unit"}, {"on", false}}); }});
+      buttons(c, {x, y, w, 0}, l, l.size() > 1 ? 2 : 1);
+    }
     if (!mine) return;
     y = bottom - foot + u(8); head(c, x, y, units_.empty() ? t("ORDER FOR THE WHOLE ARMY", "ORDEN PARA TODO EL EJÉRCITO") : t("ORDER FOR THE CHOSEN UNITS", "ORDEN PARA LAS UNIDADES ELEGIDAS")); y += u(18); orderBar(c, x, y, w); y += u(96);
     if (units_.size() == 1) {
@@ -238,12 +244,15 @@ class Ui : public MapUi {
       const J base{{"army", k}, {"unit", q}}; auto with = [base](const char* type) { J o = base; o["type"] = type; return o; }; const int n = num(*v, "troops"); const bool sp = is(*v, "special"); std::vector<Do> l;
       l.push_back({t("Name", "Nombre"), [this, with] { return start(with("name_unit"), {text("name", t("What is this unit called?", "¿Cómo se llama esta unidad?"))}); }});
       l.push_back({t("Leader", "Jefe"), [this, with] { return start(with("lead_unit"), {who("member", t("Who leads this unit?", "¿Quién manda esta unidad?"), serves)}); }});
+      l.push_back({t("Add a member", "Añadir a alguien"), [this, with] { return start(with("serve_unit"), {who("member", t("Who serves in this unit?", "¿Quién sirve en esta unidad?"), serves)}); }});
       l.push_back({t("Detach", "Destacar"), [this, with] { return give(with("detach_unit")); }});
       l.push_back({t("Split", "Dividir"), [this, with, n] { return start(with("split_unit"), {count("amount", t("How many go into the new unit?", "¿Cuántos pasan a la nueva unidad?"), {2, 3, 4, 5, 8, 10, 15, 25, 35, 50, 75, 100, 150}, [n](const J&) { return n - 2; })}); }});
       l.push_back({sp ? t("Regulars", "Regulares") : t("Special forces", "Especiales"), [this, with, sp] { J o = with("special_unit"); o["on"] = !sp; return give(o); }}); buttons(c, {x, y, w, 0}, l, 3);
     } else if (units_.size() == 2) buttons(c, {x, y, w, 0}, {{t("Join the two units", "Unir las dos unidades"), [this, k] { return give({{"type", "merge_units"}, {"army", k}, {"unit", *units_.begin()}, {"with", *std::next(units_.begin())}}); }}}, 1);
     else if (units_.empty()) para(c, x, y, w, t("Choose one unit to name it, split it, send it off alone or give it a leader.", "Elige una unidad para ponerle nombre, dividirla, enviarla sola o darle un jefe."), DIM, 12, 2);
   }
+
+  static std::string men(const J& unit) { std::string o; for (const J& m : list(unit, "men")) o += " · " + str(m, "name"); return o; } // the members who serve in it
 
   // ── government ──
   void government(Canvas& c, Rect b) override {

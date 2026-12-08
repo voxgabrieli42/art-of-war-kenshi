@@ -86,7 +86,12 @@ inline World parseWorld(const std::string& text) {
 
 // ── joining: what /v1/me says about the player, and what the plugin knows about the game ──
 struct Character { int id = -1; std::string name, save, faction, rank, title; double played = 0; bool saved = false; }; // saved: this computer has the game
+struct Friend { std::string name, role; float x = 0, y = 0; }; // another player of the same nation
+struct You { // the character being played, as the server sees it
+  bool known = false, placed = false, jailed = false; std::string name, nation, role, noble, house, post, unit, unitType, site, region, ground, relation; int faction = -1; float x = 0, y = 0; std::vector<Friend> friends; // post: general, leader, soldier or nothing; ground: whose land it is
+};
 struct Lobby {
+  You you; std::string app, map, image, raw; // the Discord application of this server, and the text all of this came from
   bool known = false, online = false, busy = false; int season = 0, character = -1, most = 8; double secondsLeft = 0; std::vector<Character> characters;
   std::string player, code, error; // why the last request failed
 };
@@ -102,7 +107,17 @@ inline Lobby parseLobby(const std::string& text) {
   using namespace detail; const J d = J::parse(text); if (!at(d, "season").is_object() || !at(d, "characters").is_array()) throw std::runtime_error("not a player document");
   Lobby l; l.known = true; l.online = at(at(d, "player"), "online") == true; l.player = str(at(d, "player"), "name"); l.season = integer(at(d, "season"), "n"); l.secondsLeft = num(at(d, "season"), "secondsLeft"); l.character = integer(d, "character", -1); l.most = integer(d, "most", 8);
   for (const J& c : at(d, "characters")) { Character o = parseCharacter(c); if (o.id >= 0 && l.characters.size() < 32) l.characters.push_back(std::move(o)); }
-  return l;
+  const J &y = at(d, "you"), &q = at(d, "discord"); l.raw = y.dump(-1, ' ', false, J::error_handler_t::replace) + q.dump(-1, ' ', false, J::error_handler_t::replace);
+  if (y.is_object()) {
+    You& o = l.you; o.known = true; o.name = str(y, "name"); o.role = str(y, "role"); o.noble = str(y, "noble"); o.house = str(y, "house"); o.jailed = at(y, "jailed") == true; o.faction = integer(at(y, "faction"), "id", -1); o.nation = str(at(y, "faction"), "name");
+    const J &p = at(y, "post"), &w = at(y, "place"); o.post = str(p, "as"); o.unit = str(p, "name"); o.unitType = str(p, "type");
+    if (w.is_object()) { o.placed = true; o.x = float(num(w, "x")); o.y = float(num(w, "y")); o.site = str(w, "name"); o.region = str(w, "region"); o.relation = str(w, "relation"); o.ground = str(at(w, "owner"), "name"); }
+    if (at(y, "friends").is_array()) for (const J& f : at(y, "friends")) if (o.friends.size() < 64) o.friends.push_back({str(f, "name"), str(f, "role"), float(num(f, "x")), float(num(f, "y"))});
+  }
+  // Only a plain application id and a secure address ever reach Discord.
+  const std::string app = str(q, "app"), map = str(q, "map"); if (app.size() >= 17 && app.size() <= 20 && app.find_first_not_of("0123456789") == std::string::npos) l.app = app;
+  if (map.compare(0, 8, "https://") == 0 && map.find_first_of(" \"<>") == std::string::npos) l.map = map;
+  l.image = str(q, "image"); return l;
 }
 
 }  // namespace aow

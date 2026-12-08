@@ -310,6 +310,12 @@ export class Bridge {
 
   // Convert between Kenshi coordinates and the strategic map.
   toGame(w, site) { const m = this.map; return { x: Math.round(m.minX + (site.x / w.size) * (m.maxX - m.minX)), z: Math.round(m.minZ + (site.y / w.size) * (m.maxZ - m.minZ)) }; }
+  // Where a connected player is on the strategic map. null until the game has told: a player in the main menu is reported at 0, 0.
+  whereIs(w, a) {
+    if (!a.online || !a.pos || (a.pos.x === 0 && a.pos.z === 0)) return null;
+    const m = this.map, on = (v, lo, hi) => Number((Math.max(0, Math.min(1, (v - lo) / (hi - lo))) * w.size).toFixed(1)), site = this.siteAt(w, a.pos.x, a.pos.z);
+    return { x: on(a.pos.x, m.minX, m.maxX), y: on(a.pos.z, m.minZ, m.maxZ), site, relation: this.#relation(w, a.faction, site.owner) };
+  }
   siteAt(w, x, z) {
     const m = this.map, ax = ((x - m.minX) / (m.maxX - m.minX)) * w.size, ay = ((z - m.minZ) / (m.maxZ - m.minZ)) * w.size;
     let best = null, bd = Infinity;

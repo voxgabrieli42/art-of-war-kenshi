@@ -6,12 +6,13 @@
 #include <memory>
 #include "canvas.hpp"
 #include "model.hpp"
-#include "text.hpp"
+#include "discord.hpp"
 
 namespace aow {
 
 struct Net { bool ok = false; int status = 0, ms = 0; size_t bytes = 0; int age = -1; std::string server, error; }; // the last answer of the map API
-enum class Action { None, Close, Multiplayer, Play, Save, Order };
+enum class Action { None, Close, Multiplayer, Play, Save, Order, Discord };
+enum class Link : int { None, Looking, Open, File }; // Discord: the server has no application, not found, connected, through the Linux helper
 enum class Key : int { Up, Down, Left, Right, In, Out, Fit, Territory, Next, Prev, Tab, Escape, Back, Enter, Digit }; // Digit + n: the keys 1 to 9
 enum Tab : int { MAP, FACTIONS, PLAY, COMMAND, REALM, TABS };
 
@@ -30,6 +31,8 @@ class MapUi {
   void setNet(const Net& n) { net = n; }
   bool hasWorld() const { return world != nullptr; }
   void show(int which) { tab = which; }
+  bool setShare(Share s_, Link l) { const bool news = s_ != share || l != link; share = s_; link = l; return news; }
+  Share share = Share::All; // how much the player lets Discord say
   void setLobby(const Lobby& l) { lobby = l; if (chosen >= 0 && !who()) { chosen = -1; step = 0; } }
   void setGame(const Game& g) { if (game.menu && !g.menu) { step = 0; chosen = -1; heroName.clear(); nationName.clear(); } game = g; }
   bool typing() const { return field == 3 || (tab == PLAY && field != 0); }
@@ -104,7 +107,7 @@ class MapUi {
   struct Hit { Rect r; std::function<Action()> f; };
   struct Hover { int site = -1, army = -1, faction = -1; };
 
-  int W = 0, H = 0; float s = 1; int tab = 0, mx = -1, my = -1; std::shared_ptr<World> world; Net net; std::vector<Hit> hits;
+  Link link = Link::None; int W = 0, H = 0; float s = 1; int tab = 0, mx = -1, my = -1; std::shared_ptr<World> world; Net net; std::vector<Hit> hits;
   float cx = 500, cy = 500, zoom = 1; bool drag = false; int moved = 0; Rect mapR, feedR, tableR; Hover hover;
   bool layers[4] = {true, true, true, true}; // territory, armies, trade, events
   bool armed() const { return layers[1] || tab == COMMAND; } // whoever commands armies always sees them
@@ -293,8 +296,8 @@ class MapUi {
     if (m.x != mapR.x || m.y != mapR.y || m.w != mapR.w || m.h != mapR.h) { mapR = m; stale = true; }
     if (mapR.w < 50 || mapR.h < 50) return;
     paintTerritory(); for (int y = 0; y < mapR.h; y++) std::copy_n(&base.px[size_t(y) * mapR.w * 4], size_t(mapR.w) * 4, &c.px[(size_t(mapR.y + y) * W + mapR.x) * 4]);
-    findHover(); c.clip(mapR); if (layers[2]) trade(c); if (layers[3] && tab == MAP) pins(c); sites(c); if (tab == COMMAND) marks(c); if (armed()) armies(c); names(c); regionFrame(c);
-    tools(c); legend(c); if (!drag) tooltip(c); c.clipAll(); const Rect right{b.x + b.w - side, b.y, side, b.h}; if (tab == COMMAND) panel(c, right); else sidebar(c, right);
+    findHover(); c.clip(mapR); if (layers[2]) trade(c); if (layers[3] && tab == MAP) pins(c); sites(c); if (tab == COMMAND) marks(c); if (armed()) armies(c); names(c); regionFrame(c); people(c);
+    tools(c); legend(c); myself(c); if (!drag) tooltip(c); c.clipAll(); const Rect right{b.x + b.w - side, b.y, side, b.h}; if (tab == COMMAND) panel(c, right); else sidebar(c, right);
   }
 
   static float noise(float x, float y) { // smooth value noise in 0..1
@@ -455,6 +458,28 @@ class MapUi {
     c.line(float(r.x + u(10)), float(y + u(10)), float(r.x + u(26)), float(y + u(10)), 3 * s, rgb(RED)); c.text(r.x + u(32), y, t("Front line", "Línea del frente"), u(12), rgb(TEXT)); y += lh;
     for (int i = 0; i < 4; i++) c.line(float(r.x + u(10) + i * u(4)), float(y + u(15)), float(r.x + u(14) + i * u(4)), float(y + u(4)), 1.3f * s, rgb(RED, 0.8f));
     c.text(r.x + u(32), y, t("Disputed ground", "Terreno disputado"), u(12), rgb(TEXT));
+  }
+  // ── the player, and the other players of the same nation ──
+  void people(Canvas& c) {
+    const You& y = lobby.you; if (!y.known) return;
+    auto name = [&](float x, float z, const std::string& n, uint32_t k) { const int w = c.textWidth(n, u(12), true); c.textHalo(int(x) - w / 2, int(z) + u(11), n, u(12), rgb(k), true); };
+    for (const Friend& f : y.friends) { const float x = sx(f.x), z = sy(f.y); c.circle(x, z, 7 * s, rgb(0x0B0F14)); c.circle(x, z, 5.2f * s, rgb(BLUE)); name(x, z, f.name, 0xBBDDF8); }
+    if (!y.placed) return;
+    const float x = sx(y.x), z = sy(y.y); c.circle(x, z, 20 * s, rgb(GREEN, 0.2f)); c.ring(x, z, 20 * s, 1.6f * s, rgb(GREEN, 0.9f)); c.circle(x, z, 8.5f * s, rgb(0xFFFFFF)); c.circle(x, z, 6 * s, rgb(0x1E9E62)); name(x, z + 10 * s, y.name, 0xFFFFFF);
+  }
+  void myself(Canvas& c) { // who you are, where you serve and where you are
+    const You& y = lobby.you; if (!y.known || tab != MAP) return;
+    const RealmWords w(t); struct Row { std::string k, v; uint32_t c; }; std::vector<Row> l; auto add = [&](const char* k, const std::string& v, uint32_t q = TEXT) { if (!v.empty()) l.push_back({k, v, q}); };
+    add(t("Nation", "Nación"), y.nation.empty() ? t("None", "Ninguna") : y.nation); add(t("Role", "Cargo"), y.jailed ? roleOf(w, y) + t(" (in jail)", " (en la cárcel)") : roleOf(w, y), y.jailed ? RED : GOLD); add(t("Nobility", "Nobleza"), nobility(w, y), GOLD);
+    if (!y.nation.empty()) add(t("Unit", "Unidad"), y.post.empty() ? t("None: join one in Command", "Ninguna: alístate en Mando") : serving(w, y), y.post.empty() ? DIM : TEXT);
+    add(t("Near", "Cerca de"), y.placed ? y.site + " · " + t.region(y.region) : t("not in the world yet", "aún no estás en el mundo"), y.placed ? TEXT : DIM);
+    if (y.placed) add(t("Land of", "Tierra de"), y.ground.empty() ? t("nobody", "nadie") : y.ground, y.relation == "enemy" ? RED : y.relation == "own" ? GREEN : y.relation == "ally" || y.relation == "vassal" ? BLUE : TEXT);
+    const int lh = u(21), cw = u(330), ch = u(46) + int(l.size()) * lh + u(62); const Rect r{mapR.x + mapR.w - cw - u(12), mapR.y + mapR.h - ch - u(12), cw, ch}; if (mapR.h < ch + u(160) || mapR.w < cw + u(330)) return;
+    c.round(r, float(u(8)), rgb(PANEL, 0.95f)); c.outline(r, float(u(8)), rgb(LINE)); hit(r, nullptr); c.text(r.x + u(14), r.y + u(12), c.ellipsis(y.name, u(16), cw - u(120), true), u(16), rgb(TEXT), true);
+    if (y.placed) { const Rect q{r.x + cw - u(94), r.y + u(10), u(82), u(26)}; chip(c, q, t("Find me", "Ver dónde"), true, rgb(GREEN)); on(q, [this] { focus(lobby.you.x, lobby.you.y, 3.f); }); }
+    int yy = r.y + u(44); for (const Row& q : l) { c.text(r.x + u(14), yy, q.k, u(12), rgb(DIM)); c.text(r.x + u(92), yy, c.ellipsis(q.v, u(12), cw - u(106), true), u(12), rgb(q.c), true); yy += lh; }
+    const Rect d{r.x + u(12), yy + u(6), cw - u(24), u(26)}; const bool off = share == Share::Off; chip(c, d, std::string("Discord: ") + (off ? t("shows nothing", "no muestra nada") : share == Share::All ? t("shows everything", "lo muestra todo") : t("without my position", "sin mi posición")), !off, rgb(0xA5B0FF)); hit(d, [this] { share = Share((int(share) + 2) % 3); return Action::Discord; });
+    const char* say = off ? "" : link == Link::None ? t("This server has not set Discord up yet.", "Este servidor aún no tiene Discord configurado.") : link == Link::Looking ? t("Discord is not open on this computer.", "Discord no está abierto en este equipo.") : link == Link::Open ? t("Connected to Discord.", "Conectado a Discord.") : t("Through the aow-discord helper.", "Mediante el ayudante aow-discord."); c.textMid({r.x, d.y + d.h + u(4), cw, u(18)}, say, u(11), rgb(DIM));
   }
   void tooltip(Canvas& c) {
     std::vector<std::pair<std::string, Colour>> l; const World& w = *world; const Faction* f = w.faction(hover.faction);
