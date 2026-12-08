@@ -162,10 +162,15 @@ function spawnSquad(w, size) {
 }
 
 // ───────────── Diplomacy primitives ─────────────
+// A nation founded by a real person cannot be attacked for its first days (an hour of play at SPEED=0.1).
+export const NEWCOMER_DAYS = 360;
+export const newcomer = (w, f) => (f?.protectedUntil ?? 0) > w.tick;
 const REASON = { conquest: 'to seize its lands', revenge: 'to avenge old wrongs', liberation: 'to throw off its yoke', oath: 'honouring an oath to their lord', defence: 'in defence of an ally' };
 export function declareWar(w, a, b, { civil = false, reason = 'conquest' } = {}) {
   if (a === b || atWar(w, a, b)) return false;
   if (bound(w, a, b) && reason !== 'liberation') return false; // a vassal and its lord only fight in a war of liberation
+  if (newcomer(w, w.factions.get(b))) return false;
+  if (newcomer(w, w.factions.get(a))) w.factions.get(a).protectedUntil = w.tick; // attacking someone gives up your own protection
   w.alliances.delete(key(a, b));
   w.wars.set(key(a, b), { a, b, start: w.tick, exh: { [a]: 0, [b]: 0 }, score: { [a]: 0, [b]: 0 }, civil, reason });
   const fa = w.factions.get(a), fb = w.factions.get(b);
@@ -412,7 +417,7 @@ function stepAI(w) {
     // War declaration
     if (warsOf(w, f).length < arch.maxWars && w.tick > 40) {
       for (const g of w.rng.shuffle(nb)) {
-        if (atWar(w, f.id, g.id) || allied(w, f.id, g.id) || bound(w, f.id, g.id) || (w.truces.get(key(f.id, g.id)) ?? 0) > w.tick) continue;
+        if (atWar(w, f.id, g.id) || allied(w, f.id, g.id) || bound(w, f.id, g.id) || (w.truces.get(key(f.id, g.id)) ?? 0) > w.tick || newcomer(w, g)) continue;
         const ratio = myPower / (estPower(w, f, g) + 1);
         const incentive = arch.aggr * (ratio - 0.9) + (g.cohesion < 40 ? 0.4 : 0) + (g.kind === 'player' ? -0.2 : 0) + (shielded(g) ? -0.4 : 0) + 0.3 * (f.grudge[g.id] || 0);
         if (incentive > 0.3 && w.rng.chance(0.12 * arch.aggr * w.activity)) {

@@ -28,6 +28,7 @@ int main() {
   CHECK(describeReply({{"t", "result"}, {"order", {{"ok", true}}}}) == "Done."); CHECK(describeReply({{"t", "result"}, {"order", {{"ok", false}, {"reason", "only the ruler writes law"}}}}) == "Refused: only the ruler writes law");
   CHECK(describeReply({{"t", "result"}, {"player", {{"faction", nullptr}}}}).find("found <name>") != std::string::npos);
   CHECK(describeReply({{"t", "result"}, {"player", {{"faction", {{"id", 3}, {"name", "Crown"}, {"justice", 61}}}, {"member", {{"rank", "ruler"}, {"jailed", nullptr}}}}}}) == "You are ruler of Crown (id 3, justice 61).");
+  CHECK(describeReply({{"t", "result"}, {"player", {{"faction", {{"id", 3}, {"name", "Crown"}, {"justice", 61}, {"protectedDays", 360}}}, {"member", {{"rank", "ruler"}, {"jailed", nullptr}}}}}}).find("for 360 more days") != std::string::npos);
   CHECK(describeTerritory({{"site", {{"name", "Bogsink"}}}, {"owner", nullptr}, {"relation", "unclaimed"}}) == "You enter Bogsink: unclaimed land.");
   CHECK(describeTerritory({{"site", {{"name", "Draul"}}}, {"owner", {{"name", "Redhand's Crew"}}}, {"relation", "enemy"}}).find("enemy territory") != std::string::npos);
   std::cout << (bad ? "CHAT TESTS FAILED\n" : "all chat tests passed\n"); return bad ? 1 : 0;

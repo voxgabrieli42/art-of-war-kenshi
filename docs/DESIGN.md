@@ -190,6 +190,8 @@ All in `strategic-server/src/sim.js`; players and AI use the same functions (`es
 - **Offline protection:** a player faction that is asleep takes 35% damage, its capital cannot be
   captured, it can lose at most 2 places per absence, and the AI is less eager to attack it. Bot players
   go to bed and return on their own; humans call `setPlayerOnline`.
+- **Newcomer protection:** a nation founded by a real player cannot be attacked for 360 days unless it attacks first. Added after the first
+  real Kenshi session (2026-12-08), where a player's nation was wiped out 39 days (about 7 minutes) after it was founded, with the player online.
 - **Activity scaling:** NPC war-declaration frequency is multiplied by `clamp(1.3 - 0.04 x onlinePlayers,
   0.6, 1.3)`: a quiet server gets busier NPCs, a crowded one calmer NPCs. Tunable constants, not
   validated against real play.

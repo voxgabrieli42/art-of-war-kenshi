@@ -61,7 +61,7 @@ A request with an `id` gets `{"t":"result","id":…,"ok":true,…}` or `{"t":"er
 | `player_join` | `uid`, `name`, `x?`, `z?` | The player connected. Creates or restores their account; returns `player` (faction, rank, job, jail). |
 | `player_leave` | `uid` | The player left. A ruler's nation goes under **offline protection**. |
 | `positions` | `list:[{uid,x,z}]` (≤200) | Batch of positions. Triggers `territory_enter` when a player crosses into another place. |
-| `found_faction` | `uid`, `name?`, `x`, `z` | Founds a nation on the nearest unclaimed place; the player rules it. Errors: `already_member`, `no_land`, `name_taken`, `need_position`. |
+| `found_faction` | `uid`, `name?`, `x`, `z` | Founds a nation on the nearest unclaimed place; the player rules it. Nobody can declare war on it for 360 days unless it attacks first (`player.faction.protectedDays`). Errors: `already_member`, `no_land`, `name_taken`, `need_position`. |
 | `join_faction` | `uid`, `faction` | Joins a **non-player** nation as a member. Errors: `closed` (player-led), `no_such_faction`, `refused` (full). |
 | `leave_faction` | `uid` | Leaves. A ruler cannot (`ruler`). |
 | `command` | `uid`, `order:{type,…}` | Issues an order as that player (see `docs/DESIGN.md` 10.4/10.5). The result is `{order:{ok,reason?}}`; the permission matrix decides. |

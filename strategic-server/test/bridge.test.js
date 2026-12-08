@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
-import { createWorld, run, step, declareWar, makePeace, placeBounty, recruitSpy, raiseArmy, disbandArmy, rulerOf } from '../src/sim.js';
+import { createWorld, run, step, NEWCOMER_DAYS, declareWar, makePeace, placeBounty, recruitSpy, raiseArmy, disbandArmy, rulerOf } from '../src/sim.js';
 import { Bridge, BridgeError, cleanOrder, parseMap, normalizeMap, suggestMap, proofFor, loadOrCreateKey, markEveryoneOffline, PROTOCOL } from '../src/bridge.js';
 import { startBridgeServer } from '../src/bridge-tcp.js';
 import { serialize, deserialize } from '../src/persist.js';
@@ -503,4 +503,27 @@ test('the candidate default map is flagged uncalibrated, and the coverage figure
   assert.equal(few.ok, true); assert.ok(few.coverage < 0.05, `two clusters cover almost none of the box (${few.coverage})`); assert.ok(few.warnings.some((x) => /visited/.test(x)));
   let a = 7; const r = () => ((a = (a * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
   const wide = suggestMap(Array.from({ length: 4000 }, () => ({ x: -100000 + r() * 200000, z: -100000 + r() * 200000 }))); assert.ok(wide.coverage > 0.9, `widespread play covers the box (${wide.coverage})`); assert.ok(!wide.warnings.some((x) => /visited/.test(x)));
+});
+
+test('a nation founded from the game cannot be attacked at first, until the time runs out or it attacks someone', () => {
+  const { b, w, f1, f2 } = setup(); const c = open(b, 'r1', 'game1'); join(b, c, 'p1', 'Cao Cao');
+  const free = w.sites.find((s) => s.owner == null && s.neighbors.some((n) => w.sites[n].owner === f1.id));
+  const st = ask(b, c, { t: 'found_faction', uid: 'p1', name: 'Newborn', ...at(b, w, free) }).player.faction;
+  assert.equal(st.protectedDays, NEWCOMER_DAYS);
+  const p = w.factions.get(st.id);
+  assert.equal(declareWar(w, f1.id, p.id), false); assert.equal(w.wars.size, 0);
+  const back = deserialize(serialize(w)); assert.equal(declareWar(back, f1.id, p.id), false, 'protection survives a save');
+  assert.equal(declareWar(w, p.id, f2.id), true, 'it may attack');
+  assert.equal(declareWar(w, f1.id, p.id), true, 'and then it can be attacked');
+  back.tick = p.born + NEWCOMER_DAYS; assert.equal(declareWar(back, f1.id, p.id), true, 'protection runs out');
+});
+
+test('a newly founded nation is still standing after its protected days, surrounded by strong neighbours', () => {
+  for (const seed of [1, 2, 3, 4, 5]) {
+    const { b, w } = setup({ seed, bots: 6 }); run(w, 60); const c = open(b, 'r1', 'game1'); join(b, c, 'p1', 'Cao Cao');
+    const free = w.sites.find((s) => s.owner == null && s.neighbors.some((n) => w.sites[n].owner != null));
+    const id = ask(b, c, { t: 'found_faction', uid: 'p1', name: 'Newborn', ...at(b, w, free) }).player.faction.id;
+    run(w, NEWCOMER_DAYS - 1);
+    assert.ok(w.factions.has(id), `seed ${seed}`); assert.ok(![...w.wars.values()].some((x) => x.a === id || x.b === id), `seed ${seed}: at war`);
+  }
 });

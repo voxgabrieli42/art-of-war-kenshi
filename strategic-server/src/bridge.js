@@ -6,7 +6,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { addPlayerFaction, issueOrder, setPlayerOnline, commitCrime, rulerOf, seasonOf, lordOf, atWar, OFFENCES } from './sim.js';
+import { addPlayerFaction, NEWCOMER_DAYS, newcomer, issueOrder, setPlayerOnline, commitCrime, rulerOf, seasonOf, lordOf, atWar, OFFENCES } from './sim.js';
 
 export const PROTOCOL = 1;
 export const MAX_LINE = 64 * 1024;
@@ -244,7 +244,7 @@ export class Bridge {
         const name = cleanName(m.name, 40) || `${a.name}'s Banner`;
         need(!w.usedNames.has(name), 'name_taken', 'that faction name is taken');
         const f = addPlayerFaction(w, { siteId: site.id, name, ruler: a.name });
-        a.faction = f.id; a.member = rulerOf(f).id; a.site = site.id; f.online = true;
+        a.faction = f.id; a.member = rulerOf(f).id; a.site = site.id; f.online = true; f.protectedUntil = w.tick + NEWCOMER_DAYS;
         return { player: this.#state(w, a) };
       },
 
@@ -331,7 +331,7 @@ export class Bridge {
     const f = a.faction != null ? w.factions.get(a.faction) : null, mem = f?.members.find((x) => x.id === a.member);
     return {
       uid: a.uid, name: a.name, online: a.online,
-      faction: f ? { id: f.id, name: f.name, title: f.leader, kind: f.kind, treasury: Math.round(f.treasury), justice: Math.round(f.justice), laws: f.laws } : null,
+      faction: f ? { id: f.id, name: f.name, title: f.leader, kind: f.kind, treasury: Math.round(f.treasury), justice: Math.round(f.justice), laws: f.laws, protectedDays: newcomer(w, f) ? f.protectedUntil - w.tick : 0 } : null,
       member: mem ? { id: mem.id, rank: mem.rank, job: mem.job, loyalty: Math.round(mem.loyalty), jailed: mem.jail ? { until: mem.jail.until, offence: mem.jail.offence } : null } : null,
     };
   }

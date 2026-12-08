@@ -69,6 +69,7 @@ inline std::string describeReply(const json& m) {
     if (p["faction"].is_null()) return "You belong to no faction. Try !aow found <name> or !aow join <factionId>.";
     std::string s = "You are " + p["member"].value("rank", "a member") + " of " + p["faction"].value("name", "?") + " (id " + std::to_string(p["faction"].value("id", 0)) + ", justice " + std::to_string(p["faction"].value("justice", 0)) + ")";
     if (p["member"].contains("jailed") && !p["member"]["jailed"].is_null()) s += ", JAILED for " + p["member"]["jailed"].value("offence", "an offence");
+    if (int d = p["faction"].value("protectedDays", 0); d > 0) s += ". Nobody can declare war on you for " + std::to_string(d) + " more days unless you attack first";
     return s + ".";
   }
   return "OK.";
