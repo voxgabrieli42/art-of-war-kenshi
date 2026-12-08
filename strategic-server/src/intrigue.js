@@ -1,7 +1,7 @@
 // What happens behind the throne: people of other courts are bribed, threatened or abducted until they serve another nation;
 // conspirators prepare a rebellion in secret; and bandits and small peoples are won over by force, gold or good will.
 // A person behind a character decides for themselves: nothing here ever controls, bribes or abducts a player.
-import { log, sitesOf, SN, clamp, atWar, powerOf, borderFactions, secede, makeVassal, newcomer, shielded } from './sim.js';
+import { log, sitesOf, SN, clamp, atWar, powerOf, borderFactions, secede, makeVassal, newcomer, shielded, recruitSpy } from './sim.js';
 import { rulerOf, memberOf, RANK_LEVEL, memberCap, succeedRuler } from './hierarchy.js';
 import { available, spend, weight, priceLevel, controlled, holder, automatic, minor, clearCourt, OFFICES, likes, please, styleOf } from './empire.js';
 import { armiesOf, retreatArmy } from './armies.js';
@@ -188,6 +188,7 @@ function scheme(w, f) { // the computer's own secret service
 // ───────────── Orders ─────────────
 const SECRET = ['chancellor', 'envoy_chamberlain', 'censor'], person = (w, o) => { const g = w.factions.get(o.faction); return [g, g ? memberOf(g, o.member) : null]; };
 export const SECRETS = { // any: also for nations that are no empire
+  send_spies: { any: true, who: SECRET, run: (w, f, m, o) => { const g = w.factions.get(o.faction); if (!g || g === f) return fail('unknown nation'); if (newcomer(w, g) || shielded(g)) return fail('that nation is under protection'); if (f.spied > w.tick) return fail('your agents are still on their way: wait a few days'); if (!recruitSpy(w, f, g.id)) return fail('that costs 25 gold'); f.spied = w.tick + 5; return { ok: true, spies: Math.round(100 * (f.spies[g.id] || 0)) }; } },
   bribe: { any: true, who: SECRET, run: (w, f, m, o) => bribe(w, f, ...person(w, o), o.amount) },
   threaten: { any: true, who: SECRET, run: (w, f, m, o) => threaten(w, f, ...person(w, o)) },
   abduct: { any: true, who: SECRET, run: (w, f, m, o) => abduct(w, f, ...person(w, o)) },

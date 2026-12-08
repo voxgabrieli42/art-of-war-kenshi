@@ -133,7 +133,7 @@ export function query(w, pathname, q, opts = {}) {
   return null;
 }
 
-const PER_MINUTE = 240, MAX_STREAMS = 32;
+const PER_MINUTE = 600, MAX_STREAMS = 32;
 
 // What a refused request means in HTTP terms; anything else is a 409: the world does not allow it right now.
 const STATUS = { bad_key: 401, name_owned: 403, bad_name: 400, bad_request: 400, bad_choice: 400, no_character: 404, no_such_faction: 404 };

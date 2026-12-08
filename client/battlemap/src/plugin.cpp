@@ -28,7 +28,7 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "fonts.hpp"
 #include "locate.hpp"
-#include "ui.hpp"
+#include "command.hpp"
 
 using namespace aow;
 using Clock = std::chrono::steady_clock;
@@ -45,12 +45,13 @@ __attribute__((format(__MINGW_PRINTF_FORMAT, 1, 2))) void say(const char* f, ...
 
 // ── shared state ──
 std::atomic<bool> g_open{false}; std::atomic<int> g_w{0}, g_h{0}, g_mx{0}, g_my{0}; std::atomic<HWND> g_hwnd{nullptr}; std::atomic<bool> g_multiplayer{false}; std::atomic<ULONGLONG> g_closedAt{0}; std::atomic<bool> g_place{false}; // g_place: put the pointer where the mouse already is
-struct Input { enum Kind { Move, Press, Release, Wheel, KeyDown, Char } kind; int x, y, v; };
+struct Input { enum Kind { Move, Press, Release, Wheel, KeyDown, Char, Command } kind; int x, y, v; };
 std::mutex g_lock; std::condition_variable g_wake; std::deque<Input> g_input; std::shared_ptr<World> g_fresh; Net g_net; Clock::time_point g_netAt; std::string g_player; bool g_dirty = true;
 std::mutex g_frameLock; std::vector<uint8_t> g_frame; int g_fw = 0, g_fh = 0; uint64_t g_frameNo = 0; // the last finished picture
 std::condition_variable g_poll; std::mutex g_pollLock; bool g_pollNow = false;
 Lobby g_lobby; int g_lobbyNo = 0; std::string g_order; std::atomic<bool> g_showPlay{false}, g_auto{false}; // the player's characters, and what the player asked for (under g_lock)
 
+Realm g_realm; int g_realmNo = 0; std::deque<std::string> g_orders; std::atomic<bool> g_wantsRealm{false}; // the nation's government, and orders to it (under g_lock)
 void post(Input i) { { std::lock_guard<std::mutex> l(g_lock); if (i.kind == Input::Move && !g_input.empty() && g_input.back().kind == Input::Move) g_input.back() = i; else if (g_input.size() < 512) g_input.push_back(i); } g_wake.notify_one(); }
 // The game may read the key or click that closed the map a little after we did, so it stays shut out for a moment.
 bool shutOut() { return g_open || GetTickCount64() - g_closedAt < 300; }
@@ -136,30 +137,33 @@ bool spanish() {
 
 void drawLoop() {
   static Font regular, bold; if (!regular.load(font_regular) || !bold.load(font_bold)) { say("fonts failed"); return; }
-  Canvas c; c.regular = &regular; c.bold = &bold; Ui ui; ui.t.es = spanish(); say("language: %s", ui.t.es ? "es" : "en"); int lastAge = -2, lastW = 0, lastH = 0, lobbyNo = 0; bool armed = false; Clock::time_point goAt{};
+  Canvas c; c.regular = &regular; c.bold = &bold; Ui ui; ui.t.es = spanish(); say("language: %s", ui.t.es ? "es" : "en"); int lastAge = -2, lastW = 0, lastH = 0, lobbyNo = 0, realmNo = 0; bool armed = false; Clock::time_point goAt{};
   for (;;) {
-    std::deque<Input> in; std::shared_ptr<World> fresh; Net net; std::string player; bool dirty, news; Lobby lobby;
+    std::deque<Input> in; std::shared_ptr<World> fresh; Net net; std::string player; bool dirty, news, ruled; Lobby lobby; Realm realm;
     {
       std::unique_lock<std::mutex> l(g_lock); g_wake.wait_for(l, std::chrono::milliseconds(g_open ? 250 : 2000), [] { return g_dirty || !g_input.empty() || (g_fresh && g_open); });
-      in.swap(g_input); if (g_open) fresh.swap(g_fresh); dirty = g_dirty; g_dirty = false; news = lobbyNo != g_lobbyNo; if (news) { lobbyNo = g_lobbyNo; lobby = g_lobby; } net = g_net; player = g_player; net.age = net.status ? int(std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - g_netAt).count()) : -1;
+      in.swap(g_input); if (g_open) fresh.swap(g_fresh); dirty = g_dirty; g_dirty = false; news = lobbyNo != g_lobbyNo; if (news) { lobbyNo = g_lobbyNo; lobby = g_lobby; } ruled = realmNo != g_realmNo; if (ruled) { realmNo = g_realmNo; realm = g_realm; } net = g_net; player = g_player; net.age = net.status ? int(std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - g_netAt).count()) : -1;
     }
     try {
       if (news) { for (Character& q : lobby.characters) q.saved = hasSave(q.save); ui.setLobby(lobby); } // also before the first picture
+      if (ruled) ui.setRealm(realm);
       const int w = g_w, h = g_h; if (w < 200 || h < 150) continue;
       ui.resize(w, h); ui.player = player; if (fresh) ui.setWorld(std::move(*fresh)); ui.setNet(net); ui.setGame(gameNow()); if (g_showPlay.exchange(false)) { ui.show(2); armed = g_auto.exchange(false); goAt = {}; } Action act = Action::None;
       // Straight on with the character played last, unless the player touches anything in the next seconds.
-      const int counted = ui.seconds; for (const Input& i : in) if (i.kind == Input::Press || i.kind == Input::KeyDown || i.kind == Input::Char || i.kind == Input::Wheel) armed = false;
+      const int counted = ui.seconds; for (const Input& i : in) if (i.kind == Input::Press || i.kind == Input::KeyDown || i.kind == Input::Char || i.kind == Input::Wheel || i.kind == Input::Command) armed = false;
       if (!g_open || !ui.canGoOn()) goAt = {}; else if (armed && goAt == Clock::time_point{}) goAt = Clock::now() + std::chrono::seconds(GO_ON);
       if (!armed || goAt == Clock::time_point{}) ui.seconds = 0;
       else if (const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(goAt - Clock::now()).count(); left > 0) ui.seconds = int(left + 999) / 1000;
       else { armed = false; ui.seconds = 0; if (ui.goOn() == Action::Play) { say("going on with the last character"); { std::lock_guard<std::mutex> l(g_lock); g_order = ui.order; g_lobby.busy = true; } poll(); } }
       if (counted != ui.seconds) dirty = true;
       for (const Input& i : in) {
-        switch (i.kind) { case Input::Move: ui.move(i.x, i.y); break; case Input::Press: act = ui.press(i.x, i.y); break; case Input::Release: ui.release(); break; case Input::Wheel: ui.wheel(i.x, i.y, i.v); break; case Input::KeyDown: act = ui.key(Key(i.v)); break; case Input::Char: ui.type(uint32_t(i.v)); break; }
+        switch (i.kind) { case Input::Move: ui.move(i.x, i.y); break; case Input::Press: act = ui.press(i.x, i.y, i.v != 0); break; case Input::Command: act = ui.command(i.x, i.y); break; case Input::Release: ui.release(); break; case Input::Wheel: ui.wheel(i.x, i.y, i.v); break; case Input::KeyDown: act = ui.key(Key(i.v)); break; case Input::Char: ui.type(uint32_t(i.v)); break; }
         if (act == Action::Play) { { std::lock_guard<std::mutex> l(g_lock); g_order = ui.order; g_lobby.busy = true; } poll(); act = Action::None; }
+        if (act == Action::Order) { { std::lock_guard<std::mutex> l(g_lock); for (const std::string& o : ui.orders) if (g_orders.size() < 64) g_orders.push_back(o); } poll(); act = Action::None; }
         if (act == Action::Save) { std::lock_guard<std::mutex> l(g_gameLock); if (!g_playing.empty()) g_saveDue = Clock::now(); act = Action::None; }
         if (act != Action::None) break;
       }
+      if (const bool want = ui.wantsRealm() && act == Action::None; g_wantsRealm.exchange(want) != want && want) poll();
       if (act == Action::Multiplayer) g_multiplayer = true;
       if (act != Action::None) { { std::lock_guard<std::mutex> l(g_gameLock); g_game.stuck = false; } setOpen(false); if (HWND x = g_hwnd) PostMessageA(x, WM_NULL, 0, 0); continue; }
       if (!g_open || (in.empty() && !fresh && !dirty && net.age == lastAge && w == lastW && h == lastH)) continue;
@@ -269,13 +273,30 @@ void lobbyStep(const std::string& host, const std::string& port, const std::stri
   if (here && !went && !prompted && g_hwnd && (g.menu || !g_located) && !g.entering) { prompted = true; say("connected as %s: pick a character", name.c_str()); g_auto = fresh; fresh = false; g_showPlay = true; g_place = true; setOpen(true); } // back in the menu without reconnecting: let the player choose
 }
 
+// Orders to the player's nation, one after another, then what the nation looks like now.
+void realmStep(const std::string& host, const std::string& port, const std::string& player) {
+  std::deque<std::string> ask; { std::lock_guard<std::mutex> l(g_lock); ask.swap(g_orders); } if (ask.empty() && !(g_open && g_wantsRealm)) return;
+  Realm now; { std::lock_guard<std::mutex> l(g_lock); now.reply = g_realm.reply; now.ok = g_realm.ok; now.answer = g_realm.answer; } std::string name; for (char c : player) if (c >= 32 && c < 127) name += c;
+  if (name.empty()) now.error = "connect to the game server first";
+  else {
+    const std::string auth = "Authorization: Bearer " + keyFor(host + ":" + port) + "\r\n"; auto why = [](const Reply& r) { Lobby l; refusal(r, l); return l.error; }; if (!ask.empty()) { now.reply++; now.ok = true; now.answer.clear(); }
+    for (const std::string& o : ask) {
+      const std::string body = J{{"name", name}, {"order", J::parse(o)}}.dump(-1, ' ', false, J::error_handler_t::replace); const Reply r = http(host, port, "/v1/order", auth, &body); std::string no; const J j = J::parse(r.body, nullptr, false), &q = detail::at(j, "order");
+      if (r.status != 200) no = why(r); else if (detail::at(q, "ok") != true) { no = detail::str(q, "reason"); if (no.empty()) no = "it is not possible now"; }
+      say("order %s: %s", detail::str(J::parse(o), "type").c_str(), no.empty() ? "done" : no.c_str()); if (!no.empty() && now.ok) { now.ok = false; now.answer = no; } if (!r.status) break;
+    }
+    const Reply r = http(host, port, "/v1/realm?name=" + asQuery(name), auth); if (r.status == 200) { now.data = J::parse(r.body); now.known = now.data.is_object(); } else now.error = why(r);
+  }
+  { std::lock_guard<std::mutex> l(g_lock); g_realm = std::move(now); g_realmNo++; g_dirty = true; } g_wake.notify_one();
+}
+
 void netLoop() {
   WSADATA wd; if (WSAStartup(MAKEWORD(2, 2), &wd)) { say("no network"); return; }
   std::string tag, tagFor, last, trouble; Clock::time_point mapAt{};
   for (;;) {
     std::string host, port, player, note; Net n; std::shared_ptr<World> w; bool same = false;
     const bool menu = gameNow().menu; auto wait = [menu] { std::unique_lock<std::mutex> l(g_pollLock); g_poll.wait_for(l, std::chrono::seconds(g_open ? 2 : menu ? 3 : 20), [] { return g_pollNow; }); g_pollNow = false; };
-    try { readKmp(); findServer(host, port, player); if (!player.empty()) lobbyStep(host, port, player); trouble.clear(); }
+    try { readKmp(); findServer(host, port, player); if (!player.empty()) lobbyStep(host, port, player); realmStep(host, port, player); trouble.clear(); }
     catch (const std::exception& e) { if (trouble != e.what()) say("player data: %s", (trouble = e.what()).c_str()); std::lock_guard<std::mutex> l(g_lock); g_lobby = {}; g_lobby.error = trouble; g_lobbyNo++; g_dirty = true; }
     if (!g_open && Clock::now() - mapAt < std::chrono::seconds(20)) { wait(); continue; }
     mapAt = Clock::now();
@@ -367,14 +388,16 @@ LRESULT CALLBACK myProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   int x = 0, y = 0;
   switch (m) {
     case WM_MOUSEMOVE: toFrame(h, GET_X_LPARAM(l), GET_Y_LPARAM(l), x, y); g_mx = x; g_my = y; post({Input::Move, x, y, 0}); break; // the game keeps its own pointer up to date
-    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: toFrame(h, GET_X_LPARAM(l), GET_Y_LPARAM(l), x, y); g_mx = x; g_my = y; post({Input::Press, x, y, 0}); return 0;
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: toFrame(h, GET_X_LPARAM(l), GET_Y_LPARAM(l), x, y); g_mx = x; g_my = y; post({Input::Press, x, y, w & MK_SHIFT ? 1 : 0}); return 0;
     case WM_LBUTTONUP: post({Input::Release, 0, 0, 0}); return 0;
     case WM_MOUSEWHEEL: { POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)}; ScreenToClient(h, &p); toFrame(h, p.x, p.y, x, y); const int d = GET_WHEEL_DELTA_WPARAM(w); post({Input::Wheel, x, y, d / WHEEL_DELTA ? d / WHEEL_DELTA : d > 0 ? 1 : -1}); return 0; }
-    case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_XBUTTONDOWN: case WM_XBUTTONUP: case WM_KEYUP: return 0;
+    case WM_RBUTTONDOWN: case WM_RBUTTONDBLCLK: toFrame(h, GET_X_LPARAM(l), GET_Y_LPARAM(l), x, y); g_mx = x; g_my = y; post({Input::Command, x, y, 0}); return 0;
+    case WM_RBUTTONUP: case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_XBUTTONDOWN: case WM_XBUTTONUP: case WM_KEYUP: return 0;
     case WM_CHAR: { const char a = char(w); wchar_t u = 0; if (w < 256 && MultiByteToWideChar(CP_ACP, 0, &a, 1, &u, 1) == 1 && u >= 32) post({Input::Char, 0, 0, int(u)}); return 0; }
     case WM_KEYDOWN: {
       int k = -1; switch (w) { case VK_UP: k = int(Key::Up); break; case VK_DOWN: k = int(Key::Down); break; case VK_LEFT: k = int(Key::Left); break; case VK_RIGHT: k = int(Key::Right); break; case VK_ADD: case VK_OEM_PLUS: k = int(Key::In); break; case VK_SUBTRACT: case VK_OEM_MINUS: k = int(Key::Out); break;
         case 'F': k = int(Key::Fit); break; case 'T': k = int(Key::Territory); break; case 'J': k = int(Key::Next); break; case 'K': k = int(Key::Prev); break; case VK_TAB: k = int(Key::Tab); break; case VK_ESCAPE: k = int(Key::Escape); break; case VK_BACK: k = int(Key::Back); break; case VK_RETURN: k = int(Key::Enter); break; }
+      if (w >= '1' && w <= '9') k = int(Key::Digit) + int(w - '1'); else if (w >= VK_NUMPAD1 && w <= VK_NUMPAD9) k = int(Key::Digit) + int(w - VK_NUMPAD1);
       if (k >= 0 && (!repeat || k <= int(Key::Out) || k == int(Key::Next) || k == int(Key::Prev) || k == int(Key::Back))) post({Input::KeyDown, 0, 0, k});
       return 0;
     }

@@ -1,4 +1,5 @@
 // The Battle Map window: what it shows and how it answers the mouse and keyboard. Drawing only; no Windows code.
+// MapUi is the map, the factions and joining. command.hpp adds the armies and the government on top of it.
 #pragma once
 #include <cstring>
 #include <functional>
@@ -10,11 +11,13 @@
 namespace aow {
 
 struct Net { bool ok = false; int status = 0, ms = 0; size_t bytes = 0; int age = -1; std::string server, error; }; // the last answer of the map API
-enum class Action { None, Close, Multiplayer, Play, Save };
-enum class Key { Up, Down, Left, Right, In, Out, Fit, Territory, Next, Prev, Tab, Escape, Back, Enter };
+enum class Action { None, Close, Multiplayer, Play, Save, Order };
+enum class Key : int { Up, Down, Left, Right, In, Out, Fit, Territory, Next, Prev, Tab, Escape, Back, Enter, Digit }; // Digit + n: the keys 1 to 9
+enum Tab : int { MAP, FACTIONS, PLAY, COMMAND, REALM, TABS };
 
-class Ui {
+class MapUi {
  public:
+  virtual ~MapUi() = default;
   Words t; std::string player; // the character's name, to point out the player's own nation
 
   void resize(int w, int h) { if (w == W && h == H) return; W = w; H = h; s = std::clamp(h / 1000.f, 0.7f, 2.2f); stale = true; }
@@ -29,10 +32,10 @@ class Ui {
   void show(int which) { tab = which; }
   void setLobby(const Lobby& l) { lobby = l; if (chosen >= 0 && !who()) { chosen = -1; step = 0; } }
   void setGame(const Game& g) { if (game.menu && !g.menu) { step = 0; chosen = -1; heroName.clear(); nationName.clear(); } game = g; }
-  bool typing() const { return tab == 2 && field != 0; }
+  bool typing() const { return field == 3 || (tab == PLAY && field != 0); }
   void type(uint32_t cp) { // a letter for the active field, as UTF-8
     if (!typing() || cp < 32 || cp == 127 || (cp >= 128 && cp < 160) || cp > 0x7FF || cp == '<' || cp == '>') return;
-    std::string& s = field == 1 ? heroName : nationName; size_t n = 0; for (char c : s) n += (c & 0xC0) != 0x80; if (n >= (field == 1 ? 24u : 40u)) return;
+    std::string& s = written(); size_t n = 0; for (char c : s) n += (c & 0xC0) != 0x80; if (n >= (field == 1 ? 24u : field == 2 ? 40u : most)) return;
     if (cp < 128) s += char(cp); else { s += char(0xC0 | cp >> 6); s += char(0x80 | (cp & 63)); }
   }
   std::string order; // what Action::Play asks the server for, as JSON
@@ -47,32 +50,34 @@ class Ui {
     if (drag && (x != mx || y != my)) { const float k = scale(); cx -= (x - mx) / k; cy -= (y - my) / k; clampView(); stale = true; moved += std::abs(x - mx) + std::abs(y - my); }
     mx = x; my = y;
   }
-  Action press(int x, int y) {
-    move(x, y);
+  Action press(int x, int y, bool add = false) { // add: with Shift held
+    move(x, y); adding = add;
     for (size_t i = hits.size(); i-- > 0;) if (hits[i].r.has(x, y)) { const auto f = hits[i].f; return f ? f() : Action::None; }
-    if (tab == 0 && mapR.has(x, y)) { drag = true; moved = 0; }
+    if (onMap() && mapR.has(x, y)) { drag = true; moved = 0; }
     return Action::None;
   }
   void release() {
-    if (drag && moved < 5) { const int f = hover.faction; selFaction = f == selFaction ? -1 : f; selEvent = -1; }
+    if (drag && moved < 5) clicked();
     if (drag) stale = true;
     drag = false;
   }
-  void wheel(int x, int y, int steps) {
-    if (tab == 0 && mapR.has(x, y)) return zoomAt(x, y, std::pow(1.25f, float(steps)));
+  virtual Action command(int, int) { return Action::None; } // the right button
+  virtual void wheel(int x, int y, int steps) {
+    if (onMap() && mapR.has(x, y)) return zoomAt(x, y, std::pow(1.25f, float(steps)));
     if (tab == 0 && feedR.has(x, y)) feedScroll = std::clamp(feedScroll - steps * int(90 * s), 0, feedMax);
     if (tab == 2 && listR.has(x, y)) listScroll = std::clamp(listScroll - steps * int(88 * s), 0, listMax);
     if (tab == 1 && tableR.has(x, y)) tableScroll = std::clamp(tableScroll - steps * int(108 * s), 0, tableMax);
   }
-  Action key(Key k) {
+  virtual Action key(Key k) {
     if (k == Key::Escape) return Action::Close;
     if (typing()) {
-      std::string& s = field == 1 ? heroName : nationName;
+      std::string& s = written();
       if (k == Key::Back) { while (!s.empty() && (s.back() & 0xC0) == 0x80) s.pop_back(); if (!s.empty()) s.pop_back(); }
       if (k == Key::Enter) { if (field == 1) return toFactions(-1); return play("found", -1); }
       return Action::None;
     }
-    if (k == Key::Tab) { tab = (tab + 1) % 3; return Action::None; }
+    if (k == Key::Tab) { for (int i = 0; i < TABS; i++) if (SHOWN[i] == tab) { tab = SHOWN[(i + 1) % TABS]; break; } return Action::None; }
+    if (tab == REALM) return Action::None;
     if (tab == 2) { if (k == Key::Up) wheel(listR.x, listR.y, 1); if (k == Key::Down) wheel(listR.x, listR.y, -1); return Action::None; }
     if (tab == 1) { if (k == Key::Up) wheel(tableR.x, tableR.y, 1); if (k == Key::Down) wheel(tableR.x, tableR.y, -1); return Action::None; }
     const float step = 80 * s / scale(); const int mid[2] = {mapR.x + mapR.w / 2, mapR.y + mapR.h / 2};
@@ -89,11 +94,12 @@ class Ui {
     if (c.w != W || c.h != H) c.resize(W, H);
     c.clipAll(); hits.clear(); c.fill({0, 0, W, H}, rgb(BG));
     header(c); const Rect body{0, u(52), W, H - u(52) - u(26)};
-    if (tab == 2) join(c, body); else if (!world) waiting(c, body); else if (tab == 0) battle(c, body); else factions(c, body);
-    footer(c); c.clipAll(); c.outline({0, 0, W, H}, 0, rgb(0x35414E), float(std::max(1, u(1))));
+    bounds = {0, 0, W, H}; covered = modal(); if (tab == PLAY) join(c, body); else if (!world) waiting(c, body); else if (tab == FACTIONS) factions(c, body); else if (tab == REALM) government(c, body); else battle(c, body);
+    footer(c); over_(c); c.clipAll(); c.outline({0, 0, W, H}, 0, rgb(0x35414E), float(std::max(1, u(1))));
   }
 
- private:
+ protected:
+  static constexpr int SHOWN[TABS] = {MAP, FACTIONS, COMMAND, REALM, PLAY}; // the order of the tabs on the screen
   static constexpr uint32_t BG = 0x0E1319, PANEL = 0x151C24, CARD = 0x1C252F, LINE = 0x2A3541, TEXT = 0xE8EDF2, DIM = 0x8D9AA8, RED = 0xFF4B3E, GOLD = 0xE2B34B, GREEN = 0x4CC38A, BLUE = 0x58A6E8;
   struct Hit { Rect r; std::function<Action()> f; };
   struct Hover { int site = -1, army = -1, faction = -1; };
@@ -101,14 +107,30 @@ class Ui {
   int W = 0, H = 0; float s = 1; int tab = 0, mx = -1, my = -1; std::shared_ptr<World> world; Net net; std::vector<Hit> hits;
   float cx = 500, cy = 500, zoom = 1; bool drag = false; int moved = 0; Rect mapR, feedR, tableR; Hover hover;
   bool layers[4] = {true, true, true, true}; // territory, armies, trade, events
+  bool armed() const { return layers[1] || tab == COMMAND; } // whoever commands armies always sees them
   bool cats[5] = {true, true, true, true, true}; int region = -1, range = 1, feedScroll = 0, feedMax = 0, tableScroll = 0, tableMax = 0, selFaction = -1; int64_t selEvent = -1;
   Lobby lobby; Game game; int step = 0, chosen = -1, field = 0, listScroll = 0, listMax = 0; std::string heroName, nationName; Rect listR; // joining: 0 pick a character, 1 pick a nation
   bool stale = true; Canvas base; std::vector<int16_t> cell; int cellW = 0, cellH = 0, cellStep = 2; // the territory picture, redrawn only when it changes
 
+  std::string entry; size_t most = 40; bool adding = false, covered = false; Rect bounds; // what is written in a dialog; covered: a dialog lies over this; bounds: the list being drawn
+
+  // what command.hpp fills in
+  virtual void clicked() { const int f = hover.faction; selFaction = f == selFaction ? -1 : f; selEvent = -1; }
+  virtual void government(Canvas&, Rect) {}
+  virtual void panel(Canvas&, Rect) {}
+  virtual void marks(Canvas&) {}
+  virtual void over_(Canvas&) {}
+  virtual std::string tip() const { return {}; }
+  virtual bool modal() const { return false; }
+
+  bool onMap() const { return (tab == MAP || tab == COMMAND) && world; }
+  std::string& written() { return field == 1 ? heroName : field == 2 ? nationName : entry; }
   int u(float v) const { return int(std::lround(v * s)); }
-  bool over(Rect r) const { return r.has(mx, my); }
+  bool over(Rect r) const { return !covered && r.has(mx, my) && bounds.has(mx, my); }
   std::string places(int n) const { return t.number(n) + (n == 1 ? t(" place", " lugar") : t(" places", " lugares")); }
-  void hit(Rect r, std::function<Action()> f) { hits.push_back({r, std::move(f)}); }
+  void hit(Rect r, std::function<Action()> f) { // only where it can be seen
+    const int x0 = std::max(r.x, bounds.x), y0 = std::max(r.y, bounds.y), x1 = std::min(r.x + r.w, bounds.x + bounds.w), y1 = std::min(r.y + r.h, bounds.y + bounds.h); if (x1 > x0 && y1 > y0) hits.push_back({{x0, y0, x1 - x0, y1 - y0}, std::move(f)});
+  }
   void on(Rect r, std::function<void()> f) { hit(r, [f] { f(); return Action::None; }); }
 
   // ── the view ──
@@ -148,12 +170,12 @@ class Ui {
     c.fill({0, 0, W, u(52)}, rgb(PANEL)); c.fill({0, u(52) - 1, W, 1}, rgb(LINE));
     c.circle(float(u(26)), float(u(26)), float(u(6)), rgb(RED)); c.ring(float(u(26)), float(u(26)), float(u(11)), std::max(1.f, s * 1.6f), rgb(RED, 0.5f));
     int x = c.text(u(46), u(14), "ART OF WAR", u(18), rgb(TEXT), true) + u(26);
-    const char* names[] = {t("Battle Map", "Mapa de batalla"), t("Factions", "Facciones"), t("Play", "Jugar"), t("Multiplayer", "Multijugador")};
-    for (int i = 0; i < 4; i++) {
-      const int w = c.textWidth(names[i], u(14), true) + u(28); const Rect r{x, u(9), w, u(34)}; const bool sel = i == tab;
+    const char* names[] = {t("Battle Map", "Mapa de batalla"), t("Factions", "Facciones"), t("Play", "Jugar"), t("Command", "Mando"), t("Government", "Gobierno"), t("Multiplayer", "Multijugador")};
+    for (int k = 0; k <= TABS; k++) {
+      const int i = k < TABS ? SHOWN[k] : TABS, w = c.textWidth(names[i], u(14), true) + u(28); const Rect r{x, u(9), w, u(34)}; const bool sel = i == tab;
       if (sel) c.round(r, float(u(7)), rgb(0x2B3947)); else if (over(r)) c.round(r, float(u(7)), rgb(0x202A35));
       c.textMid(r, names[i], u(14), rgb(sel ? TEXT : DIM), true);
-      hit(r, [this, i] { if (i == 3) return Action::Multiplayer; tab = i; field = 0; return Action::None; }); x += w + u(6);
+      hit(r, [this, i] { if (i == TABS) return Action::Multiplayer; tab = i; field = 0; return Action::None; }); x += w + u(6);
     }
     const Rect close{W - u(44), u(11), u(30), u(30)}; if (over(close)) c.round(close, float(u(6)), rgb(0x3A2226));
     const float a = float(close.x + u(9)), b = float(close.y + u(9)), e = float(u(12)); c.line(a, b, a + e, b + e, 2 * s, rgb(TEXT)); c.line(a + e, b, a, b + e, 2 * s, rgb(TEXT)); hit(close, [] { return Action::Close; });
@@ -166,7 +188,7 @@ class Ui {
     std::string a = "API  GET http://" + (net.server.empty() ? std::string("?") : net.server) + "/v1/map";
     if (net.ok) a += "   " + std::to_string(net.status) + "   " + std::to_string(net.ms) + " ms   " + t.number(double(net.bytes) / 1024) + " KB   " + (net.age < 2 ? t("updated now", "actualizado ahora") : std::string(t("updated ", "actualizado hace ")) + std::to_string(net.age) + t(" s ago", " s"));
     else a += "   " + net.error;
-    const std::string keys = tab == 2 ? t("F1 close", "F1: cerrar") : tab == 0 ? t("wheel zoom · drag move · J/K events · F fit · T territory · Tab factions · F1 close", "rueda: zoom · arrastrar: mover · J/K: eventos · F: ajustar · T: territorio · Tab: facciones · F1: cerrar") : t("Tab play · F1 close", "Tab: jugar · F1: cerrar");
+    const std::string keys = tab == COMMAND ? t("click select · Shift+click add · right click march or attack · 1-9 armies · wheel zoom · F1 close", "clic: elegir · Mayús+clic: añadir · clic derecho: marchar o atacar · 1-9: ejércitos · rueda: zoom · F1: cerrar") : tab == REALM ? t("Tab play · F1 close", "Tab: jugar · F1: cerrar") : tab == 2 ? t("F1 close", "F1: cerrar") : tab == 0 ? t("wheel zoom · drag move · J/K events · F fit · T territory · Tab factions · F1 close", "rueda: zoom · arrastrar: mover · J/K: eventos · F: ajustar · T: territorio · Tab: facciones · F1: cerrar") : t("Tab command · F1 close", "Tab: mando · F1: cerrar");
     const int kw = c.textWidth(keys, u(11)); c.text(u(14), y + u(6), c.ellipsis(a, u(11), W - kw - u(48)), u(11), rgb(net.ok ? DIM : RED)); c.textRight(W - u(14), y + u(6), keys, u(11), rgb(DIM));
   }
   void waiting(Canvas& c, Rect b) {
@@ -267,12 +289,12 @@ class Ui {
 
   // ── battle map ──
   void battle(Canvas& c, Rect b) {
-    const int side = u(370); const Rect m{b.x, b.y, b.w - side, b.h};
+    const int side = std::min(u(tab == COMMAND ? 450 : 370), b.w * 2 / 3); const Rect m{b.x, b.y, b.w - side, b.h};
     if (m.x != mapR.x || m.y != mapR.y || m.w != mapR.w || m.h != mapR.h) { mapR = m; stale = true; }
     if (mapR.w < 50 || mapR.h < 50) return;
     paintTerritory(); for (int y = 0; y < mapR.h; y++) std::copy_n(&base.px[size_t(y) * mapR.w * 4], size_t(mapR.w) * 4, &c.px[(size_t(mapR.y + y) * W + mapR.x) * 4]);
-    findHover(); c.clip(mapR); if (layers[2]) trade(c); if (layers[3]) pins(c); sites(c); if (layers[1]) armies(c); names(c); regionFrame(c);
-    tools(c); legend(c); if (!drag) tooltip(c); c.clipAll(); sidebar(c, {b.x + b.w - side, b.y, side, b.h});
+    findHover(); c.clip(mapR); if (layers[2]) trade(c); if (layers[3] && tab == MAP) pins(c); sites(c); if (tab == COMMAND) marks(c); if (armed()) armies(c); names(c); regionFrame(c);
+    tools(c); legend(c); if (!drag) tooltip(c); c.clipAll(); const Rect right{b.x + b.w - side, b.y, side, b.h}; if (tab == COMMAND) panel(c, right); else sidebar(c, right);
   }
 
   static float noise(float x, float y) { // smooth value noise in 0..1
@@ -335,7 +357,7 @@ class Ui {
     hover = {}; if (!over(mapR) || drag) return;
     for (size_t i = 0; i < hits.size(); i++) if (hits[i].r.has(mx, my)) return;
     const World& w = *world; float best = 15 * s;
-    if (layers[1]) for (size_t i = 0; i < w.armies.size(); i++) { const auto [x, y] = armyAt(int(i)); const float d = std::hypot(x - mx, y - my); if (d < best) { best = d; hover.army = int(i); hover.faction = w.armies[i].faction; } }
+    if (armed()) for (size_t i = 0; i < w.armies.size(); i++) { const auto [x, y] = armyAt(int(i)); const float d = std::hypot(x - mx, y - my); if (d < best) { best = d; hover.army = int(i); hover.faction = w.armies[i].faction; } }
     if (hover.army < 0) for (size_t i = 0; i < w.sites.size(); i++) { const float d = std::hypot(sx(w.sites[i].x) - mx, sy(w.sites[i].y) - my); if (d < best) { best = d; hover.site = int(i); hover.faction = w.sites[i].owner; } }
     if (hover.army < 0 && hover.site < 0 && !cell.empty()) { const int i = (mx - mapR.x) / cellStep, j = (my - mapR.y) / cellStep; if (i >= 0 && j >= 0 && i < cellW && j < cellH) { const int f = cell[size_t(j) * cellW + i]; if (f >= 0 && f < int(w.factions.size())) hover.faction = w.factions[f].id; } }
     if (!w.faction(hover.faction)) hover.faction = -1;
@@ -394,7 +416,7 @@ class Ui {
       const Rect r{x - 2, y, c.textWidth(text, size, b) + 4, int(size * 1.35f)}; for (const Rect& q : taken) if (r.x < q.x + q.w && q.x < r.x + r.w && r.y < q.y + q.h && q.y < r.y + r.h) return;
       taken.push_back(r); c.textHalo(x, y, text, size, col, b);
     };
-    for (size_t i = 0; i < w.armies.size() && layers[1]; i++) { const auto [x, y] = armyAt(int(i)); taken.push_back({int(x - 14 * s), int(y - 9 * s), u(29), u(19)}); }
+    for (size_t i = 0; i < w.armies.size() && armed(); i++) { const auto [x, y] = armyAt(int(i)); taken.push_back({int(x - 14 * s), int(y - 9 * s), u(29), u(19)}); }
     if (const Site* p = w.site(hover.site)) place(int(sx(p->x)) + u(11), int(sy(p->y)) - u(9), p->name, u(13), rgb(0xFFFFFF), true);
     if (layers[0]) for (const Faction& f : w.factions) { // nation names over their land
       if (f.places < 3 && f.id != selFaction && zoom < 2) continue;
@@ -411,7 +433,7 @@ class Ui {
   }
   void tools(Canvas& c) {
     const char* ln[] = {t("Territory", "Territorio"), t("Armies", "Ejércitos"), t("Trade", "Comercio"), t("Events", "Eventos")}; int x = mapR.x + u(12); const int y = mapR.y + u(12);
-    for (int i = 0; i < 4; i++) { const Rect r{x, y, c.textWidth(ln[i], u(12), true) + u(22), u(28)}; chip(c, r, ln[i], layers[i], rgb(TEXT)); on(r, [this, i] { layers[i] = !layers[i]; stale = true; }); x += r.w + u(6); }
+    for (int i = 0; i < 4; i++) { const Rect r{x, y, c.textWidth(ln[i], u(12), true) + u(22), u(28)}; chip(c, r, ln[i], i == 1 ? armed() : layers[i], rgb(TEXT)); on(r, [this, i] { layers[i] = !layers[i]; stale = true; }); x += r.w + u(6); }
     const char* z[] = {"+", "−", ""}; for (int i = 0; i < 3; i++) { // zoom in, zoom out, fit
       const Rect r{mapR.x + mapR.w - u(44), y + i * u(36), u(32), u(32)}; c.round(r, float(u(6)), rgb(over(r) ? 0x2B3947 : PANEL, 0.94f)); c.outline(r, float(u(6)), rgb(LINE)); c.textMid(r, z[i], u(17), rgb(TEXT), true);
       if (i == 2) { c.outline(r.inset(u(8)), 2 * s, rgb(TEXT), 1.8f * s); c.circle(r.x + r.w / 2.f, r.y + r.h / 2.f, 2.2f * s, rgb(TEXT)); }
@@ -422,6 +444,7 @@ class Ui {
     c.round(r, r.h / 2.f, active ? rgb(0x2B3947, 0.96f) : rgb(PANEL, 0.9f)); c.outline(r, r.h / 2.f, over(r) ? rgb(DIM) : rgb(LINE)); c.textMid(r, text, u(12), active ? k : rgb(0x65717D), true);
   }
   void legend(Canvas& c) {
+    if (tab == COMMAND) return;
     const int n = std::min<int>(6, int(world->factions.size())), lh = u(21), w = u(290), h = u(40) + (n + 2) * lh + u(6); const Rect r{mapR.x + u(12), mapR.y + mapR.h - h - u(12), w, h}; if (mapR.h < h + u(160)) return;
     c.round(r, float(u(8)), rgb(PANEL, 0.93f)); c.outline(r, float(u(8)), rgb(LINE)); hit(r, nullptr); c.text(r.x + u(12), r.y + u(10), t("SIDES IN THE WAR", "BANDOS"), u(11), rgb(DIM), true);
     int y = r.y + u(32);
@@ -443,6 +466,7 @@ class Ui {
       l.push_back({f ? f->name : t("Nobody's land", "Tierra de nadie"), f ? mix(f->colour, rgb(0xFFFFFF), 0.35f) : rgb(DIM)}); if (f) l.push_back({t("Garrison ", "Guarnición ") + t.number(p->garrison), rgb(DIM)});
     } else if (f) { l.push_back({f->name, rgb(TEXT)}); l.push_back({t.title(f->title) + " " + f->ruler, mix(f->colour, rgb(0xFFFFFF), 0.35f)}); l.push_back({places(f->places) + t(" · power ", " · poder ") + std::to_string(f->score), rgb(DIM)}); }
     if (l.empty()) return;
+    if (const std::string q = tip(); !q.empty()) l.push_back({q, rgb(GREEN)});
     int tw = 0; for (size_t i = 0; i < l.size(); i++) tw = std::max(tw, c.textWidth(l[i].first, u(i ? 12 : 14), i == 0));
     Rect r{mx + u(18), my + u(14), tw + u(24), u(16) + int(l.size()) * u(20)}; if (r.x + r.w > mapR.x + mapR.w) r.x = mx - r.w - u(12); if (r.y + r.h > mapR.y + mapR.h) r.y = my - r.h - u(10);
     c.round(r, float(u(7)), rgb(0x10161D, 0.96f)); c.outline(r, float(u(7)), rgb(0x41505F)); for (size_t i = 0; i < l.size(); i++) c.text(r.x + u(12), r.y + u(8) + int(i) * u(20), l[i].first, u(i ? 12 : 14), l[i].second, i == 0);

@@ -69,7 +69,8 @@ A request with an `id` gets `{"t":"result","id":…,"ok":true,…}` or `{"t":"er
 | `kill` | `killer:{uid?\|faction?}`, `victim:{…}` | Scores the war if the two nations are at war; killing a hunted ruler collects the bounty. |
 
 Order types for `command`: `assign_job`, `fire`, `expel`, `jail`, `release`, `promote`, `demote`, `set_law`,
-`recruit`, `build`, `reinforce`, `raise_army`, `march_army`, `retreat_army`, `disband_army`. Order fields are
+`recruit`, `build`, `reinforce`, `raise_army`, `march_army`, `retreat_army`, `disband_army`, and the orders of
+government, intrigue, colonies and units (the tables `IMPERIAL`, `SECRETS`, `COLONIAL` and `UNIT_COMMANDS` in `strategic-server/src`; `DESIGN.md`, 10.8). Order fields are
 reduced to a small allow-list of plain, bounded values before use.
 
 A connection can only act for players that joined **through that same connection**.

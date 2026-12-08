@@ -2,7 +2,7 @@
 // officials, the state's budget, edicts, and the messengers that carry edicts, envoys and supplies across the map.
 // Who holds what is written on the member (house, office, fief), so a court never points at somebody who is gone.
 // Imports from sim.js and the other modules are only used inside functions: they import each other.
-import { log, sitesOf, SN, clamp, atWar, allied, makePeace, establishRoute, formAlliance, powerOf, makeVassal, newcomer, shielded } from './sim.js';
+import { log, sitesOf, SN, clamp, atWar, allied, key, declareWar, makePeace, establishRoute, formAlliance, powerOf, makeVassal, newcomer, shielded } from './sim.js';
 import { rulerOf, memberOf, addMember, refreshLeader, succeedRuler, RANK_LEVEL, memberCap } from './hierarchy.js';
 import { hopCost, armiesOf } from './armies.js';
 import { personName } from './names.js';
@@ -403,6 +403,11 @@ export const IMPERIAL = {
   send_envoy: { who: ['envoy_chamberlain', 'chancellor'], run: (w, f, m, o) => {
     const t = memberOf(f, o.member), g = w.factions.get(o.faction); if (!PROPOSALS.includes(o.proposal)) return fail(`proposal: ${PROPOSALS.join(', ')}`); if (!g || g === f) return fail('unknown nation'); if (!canServe(w, f, t)) return fail('that person cannot go now');
     if (armiesOf(w, f.id).some((a) => a.general === t.id)) return fail('they lead an army'); const r = dispatch(w, f, { kind: 'envoy', to: g.capital, toFaction: g.id, member: t, load: { proposal: o.proposal } }); return r ? { ok: true, ...r } : fail('no way there');
+  } },
+  declare_war: { any: true, run: (w, f, m, o) => {
+    const g = w.factions.get(o.faction); if (!g || g === f) return fail('unknown nation'); if (atWar(w, f.id, g.id)) return fail('you are already at war with them');
+    if (newcomer(w, g) || shielded(g)) return fail('that nation is under protection'); const until = w.truces.get(key(f.id, g.id)); if (until > w.tick) return fail(`there is a truce for ${until - w.tick} more days`);
+    return declareWar(w, f.id, g.id) ? { ok: true } : fail('a vassal and its lord cannot fight each other');
   } },
   answer_proposal: { any: true, who: ['envoy_chamberlain'], run: (w, f, m, o) => { const i = (f.proposals || []).findIndex((p) => p.id === o.id); if (i < 0) return fail('no such proposal'); const p = f.proposals[i], g = w.factions.get(p.from); f.proposals.splice(i, 1); if (o.on === false) { log(w, 'envoy', `${f.name} turned the envoy of ${g.name} away`, { a: f.id, b: g.id }); return { ok: true }; } return acceptProposal(w, g, f, p.what) ? { ok: true } : fail('it is no longer possible'); } },
   expand_city: { who: ['chancellor', 'treasurer', 'imperial_secretary'], run: (w, f, m, o) => { const s = w.sites[o.site]; if (!s || s.owner !== f.id) return fail('not one of your places'); if ((s.expanded || 0) >= 4) return fail('it cannot grow any further'); if (available(f, 'cities') < expandCost(f, s)) return fail(`that costs ${expandCost(f, s)} gold`); expandCity(w, f, s); return { ok: true }; } },

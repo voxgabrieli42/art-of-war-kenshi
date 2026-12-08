@@ -19,7 +19,7 @@ struct Faction {
   int places = 0, cities = 0, towns = 0, armies = 0, troops = 0, population = 0, routes = 0, influence = 0, cohesion = 0, score = 0, lord = -1, capital = -1;
   double cats = 0; float occupation = 0; bool open = false; std::vector<int> regions, allies, wars, vassals; int power[5] = {}; // military, territory, economy, diplomacy, trade
 };
-struct Army { float x = 0, y = 0; int faction = -1, site = -1, target = -1, troops = 0, morale = 0; std::string mission, general; };
+struct Army { int id = -1; float x = 0, y = 0; int faction = -1, site = -1, target = -1, troops = 0, morale = 0; std::string mission, general, unit; };
 struct Caravan { float x = 0, y = 0; int a = -1, b = -1; bool guard = false; std::vector<int> path; };
 struct Event { int64_t id = 0; int day = 0, region = -1, site = -1; float x = 0, y = 0; std::string category, type, title; std::vector<int> factions; };
 struct Region { std::string slug, name; };
@@ -68,7 +68,7 @@ inline World parseWorld(const std::string& text) {
   }
   if (at(d, "assets").is_array()) for (const J& a : at(d, "assets")) {
     if (w.armies.size() + w.caravans.size() >= 4000) break;
-    if (str(a, "kind") == "army") { Army o; o.x = float(num(a, "x")); o.y = float(num(a, "y")); o.faction = integer(a, "faction", -1); o.site = integer(a, "site", -1); o.target = integer(a, "target", -1); o.troops = integer(a, "troops"); o.morale = integer(a, "morale"); o.mission = str(a, "mission"); o.general = str(a, "general"); w.armies.push_back(std::move(o)); }
+    if (str(a, "kind") == "army") { Army o; const std::string id = str(a, "id"); if (id.compare(0, 5, "army-") == 0 && id.size() > 5 && id.size() < 14 && id.find_first_not_of("0123456789", 5) == std::string::npos) o.id = std::stoi(id.substr(5)); o.unit = str(a, "unit"); o.x = float(num(a, "x")); o.y = float(num(a, "y")); o.faction = integer(a, "faction", -1); o.site = integer(a, "site", -1); o.target = integer(a, "target", -1); o.troops = integer(a, "troops"); o.morale = integer(a, "morale"); o.mission = str(a, "mission"); o.general = str(a, "general"); w.armies.push_back(std::move(o)); }
     else if (str(a, "kind") == "caravan") { Caravan o; o.x = float(num(a, "x")); o.y = float(num(a, "y")); o.a = integer(a, "faction", -1); o.b = integer(a, "partner", -1); o.guard = at(a, "guard") == true; o.path = ints(at(a, "path")); w.caravans.push_back(std::move(o)); }
   }
   auto pair = [](int a, int b) { return std::make_pair(std::min(a, b), std::max(a, b)); };

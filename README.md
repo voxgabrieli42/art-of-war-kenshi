@@ -9,18 +9,18 @@ The design lives in [`docs/DESIGN.md`](docs/DESIGN.md).
 ## Layout
 | Folder | What it is |
 |---|---|
-| `strategic-server/` | The engine-independent strategic layer: world, factions, hierarchy and law, wars, armies, trade, bounties, espionage, save/resume, plus the live web dashboard. Plain Node, no dependencies. |
+| `strategic-server/` | The engine-independent strategic layer: world, factions, hierarchy and law, governments of empires, intrigue, colonies, wars, armies and their units, trade, bounties, espionage, save/resume, plus the live web dashboard. Plain Node, no dependencies. |
 | `loadtest/` | A Linux build of the community Kenshi multiplayer server and a bot swarm with a web monitor, used to measure how many players the sync layer can carry. |
 | `client/linux/` | Packs and installs the community multiplayer client into a Linux (Steam/Proton) copy of Kenshi; see `docs/BRIDGE.md`. |
 | `client/windows/` | The same client as one installer for Windows. |
-| `client/battlemap/` | The Battle Map (F1 in the game): live front lines, events and faction power, and the screens that take a player who joins into the world; see `docs/BATTLEMAP.md`. |
+| `client/battlemap/` | The Battle Map (F1 in the game): live front lines, events and faction power, commanding armies, governing a nation, and the screens that take a player who joins into the world; see `docs/BATTLEMAP.md`. |
 | `research/` | Read-only clones of the existing Kenshi multiplayer projects and tooling (third-party licences apply; see the design doc). |
 | `docs/` | The design document (`DESIGN.md`, with measured findings) and the game bridge protocol (`BRIDGE.md`). |
 
 ## Run it
 ```bash
 cd strategic-server
-npm test                                  # 110+ tests (needs g++ for the C++ interop tests; they skip without it)
+npm test                                  # 160+ tests (needs g++ for the C++ interop tests; they skip without it)
 pm2 start ecosystem.config.cjs            # dashboard on http://127.0.0.1:4040 (local only)
 node src/cli.js --seed=1 --ticks=2000     # headless simulation, writes SVG maps to out/
 ```

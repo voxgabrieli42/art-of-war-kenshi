@@ -247,3 +247,10 @@ test('governments survive a save exactly, and a world saved before empires exist
   const old = createWorld({ seed: 3 }); run(old, 100); delete old.messengers; delete old.plots; delete old.nextMessengerId; delete old.nextPlotId; const c = deserialize(serialize(old)); run(c, 900); assert.ok([...c.factions.values()].some((f) => f.empire), 'empires arise in the old world');
   assert.ok(getMods([...c.factions.values()][0]));
 });
+
+test('a ruler declares war and sends spies, but not against a truce, a newcomer or a sleeping player', () => {
+  const { w, f, g, order } = realm({ empire: false }), clerk = person(w, f); assert.equal(order({ type: 'declare_war', faction: g.id }, clerk).ok, false);
+  w.truces.set(f.id < g.id ? `${f.id}-${g.id}` : `${g.id}-${f.id}`, w.tick + 10); assert.match(order({ type: 'declare_war', faction: g.id }).reason, /truce for 10/); w.truces.clear();
+  g.protectedUntil = w.tick + 5; assert.match(order({ type: 'declare_war', faction: g.id }).reason, /protection/); assert.match(order({ type: 'send_spies', faction: g.id }).reason, /protection/); g.protectedUntil = null;
+  assert.ok(order({ type: 'send_spies', faction: g.id }).ok); assert.match(order({ type: 'send_spies', faction: g.id }).reason, /wait a few days/); assert.ok(order({ type: 'declare_war', faction: g.id }).ok); assert.ok(atWar(w, f.id, g.id)); assert.match(order({ type: 'declare_war', faction: g.id }).reason, /already/);
+});

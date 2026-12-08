@@ -7,10 +7,13 @@ KenshiMP client. It reads the strategic server's map API, draws over the game, a
 |---|---|
 | F1 | Open or close the Battle Map |
 | F6 | Kenshi's own tutorial window (it was on F1) |
-| Tab | Next tab: map, factions, play |
+| Tab | Next tab: map, factions, command, government, play |
 | Wheel, drag, arrows, `+` `-` | Zoom and move |
 | J / K | Next / previous event |
 | F / T | Fit the map / show or hide territory |
+| 1 to 9 (Command) | Choose that army |
+| Click, Shift+click (Command) | Choose an army, add one |
+| Right click (Command) | The chosen armies march there, or attack it if you are at war |
 | Esc | Close |
 
 The **Multiplayer** tab opens KenshiMP's menu (JOIN GAME), which used to be on F1. The text follows the game's language: Spanish or English.
@@ -44,6 +47,31 @@ but keeps its nation and rank.
 owner of the server to clear it: `curl -X POST 'http://127.0.0.1:4040/api/accounts/forget-key?uid=kmp:<name, with _ for spaces>'`. This protects the characters, not the
 KenshiMP connection or its chat commands, which still trust the name.
 
+## Command
+
+For whoever leads troops: the ruler, marshals, the two high commanders and the general of each army. Choose one or more armies and
+right-click a place. Armies cannot cross a nation at peace: there, the right button asks the ruler whether to declare war first. The side panel shows morale, food and the army's units. Click units to choose some of them; with none chosen, an order goes to the whole army:
+
+| Order | What it does |
+|---|---|
+| Line | Nothing special |
+| Assault | Hits harder, loses more |
+| Hold | Defends better, attacks less |
+| Flank | Hits hardest, but only while other units keep the enemy busy in front |
+| Skirmish | Fewer losses |
+| Forage | Finds food; weak in a fight |
+| Reserve | Rests and recovers morale |
+| Sabotage | Special forces against walls and forts |
+
+Units can also be named, split, joined, given a leader, made special forces (sections of 2 to 5) or detached to march alone. These are the
+armies of the strategic map. They are not characters walking in Kenshi's world: the game server cannot place soldiers there yet.
+
+## Government
+
+Five pages, with a button only for what your rank or office may decide: **Court** (offices, the imperial house, estates, secret
+rebellions), **Edicts**, **Treasury** (funds, pay, movements, cities), **Colonies** and **Other nations** (envoys, war, spies, bribes, threats,
+abductions, bandits and tribes). A nation that is no empire has the first and the last. The rules are in `DESIGN.md`, section 10.8.
+
 ## Seasons
 
 A world lasts 63 real days (9 weeks; `SEASON_DAYS` changes it) and survives restarts. Players are told 24 hours, 1 hour and 10 minutes before
@@ -73,7 +101,7 @@ The nations and places are the strategic server's own, not Kenshi's original fac
 
 On its own port (4043) because the dashboard has controls and must stay local. `MAP_HOST` (default `127.0.0.1`)
 and `MAP_PORT` move it; `MAP_API=0` turns it off. `loadtest/tools/play.sh` opens it to the network so players can reach it: it has
-no password, so keep it on a private network. It never shows spies or where players are. Only `POST /v1/play` changes anything.
+no password, so keep it on a private network. It never shows spies or where players are. Only `POST /v1/play` and `POST /v1/order` change anything, and both need the player's key.
 
 | Request | Answer |
 |---|---|
@@ -85,9 +113,11 @@ no password, so keep it on a private network. It never shows spies or where play
 | `GET /v1/season` | Number, id, start, end and seconds left |
 | `GET /v1/me?name=` | That player's characters. Needs `Authorization: Bearer <64 hex>` |
 | `POST /v1/play` | Pick or create a character and its nation, all or nothing. Same header |
+| `GET /v1/realm?name=` | The government of that player's nation, as much as their rank may see. Same header; the player must be online |
+| `POST /v1/order` | `{"name": …, "order": {"type": …}}`: an order to that nation. Answers `{"order": {"ok": false, "reason": …}}` when it is refused. Same header |
 | `GET /v1/stream?region=` | Server-sent events: `hello`, `event`, `heartbeat` every 20 s |
 
-At most 240 requests a minute per address (`X-RateLimit-*` headers, then 429 with `Retry-After`).
+At most 600 requests a minute per address (`X-RateLimit-*` headers, then 429 with `Retry-After`).
 
 ## How the plugin works
 
@@ -107,6 +137,7 @@ only; the one RE_Kenshi starts has not been checked.
 cd client/battlemap
 make                      # build/KenshiAoW.dll
 make preview && build/preview map.json outdir es      # draw a saved /v1/map document to PNG files
+build/preview map.json outdir es Player 1600 900 realm.json      # also Command and Government, from a saved /v1/realm document; presses every button
 make build/locate && build/locate kenshi_x64.exe      # does the plugin recognise this executable?
 test/run.sh               # run the DLL in a stand-in game under Wine: keys, clicks, three frame formats, joining, screenshots (ONLY=join: just joining)
 ```

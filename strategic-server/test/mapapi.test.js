@@ -77,7 +77,7 @@ test('http: serves the map, refuses writes, streams events and limits requests',
     const st = await fetch(`${base}/v1/stream`), rd = st.body.getReader(), dec = new TextDecoder(); let text = dec.decode((await rd.read()).value); assert.match(text, /event: hello/);
     run(w, 30); while (!/event: event/.test(text)) text += dec.decode((await rd.read()).value);
     await rd.cancel();
-    let code = 0; for (let i = 0; i < 300 && code !== 429; i++) code = await status('/v1/nothing'); assert.equal(code, 429);
+    let code = 0; for (let i = 0; i < 700 && code !== 429; i++) code = await status('/v1/nothing'); assert.equal(code, 429);
   } finally { srv.closeStreams(); srv.closeAllConnections?.(); srv.close(); }
 });
 
