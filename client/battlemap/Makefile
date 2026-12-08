@@ -11,11 +11,13 @@ build/fonts.hpp: ; @mkdir -p build
 	{ echo '#pragma once'; for f in regular:DejaVuSans bold:DejaVuSans-Bold; do echo "static const unsigned char font_$${f%%:*}[] = {"; xxd -i < $(FONTS)/$${f#*:}.ttf; echo '};'; done; } > $@
 build/inc/nlohmann: ; @mkdir -p build/inc && ln -sfn /usr/include/nlohmann $@
 build/KenshiAoW.dll: src/plugin.cpp $(HDRS)
-	$(WIN) -std=c++17 -O2 $(WARN) $(INC) -shared -static -s -o $@ src/plugin.cpp -ld3d11 -ldxgi -ldinput8 -ldxguid -lws2_32 -lshell32 -luuid
+	$(WIN) -std=c++17 -O2 $(WARN) $(INC) -shared -static -s -o $@ src/plugin.cpp -ld3d11 -ldxgi -ldinput8 -ldxguid -lws2_32 -lshell32 -lbcrypt -luuid
 build/preview: src/preview.cpp $(HDRS)
 	g++ -std=c++17 -O2 -g $(WARN) $(INC) $(SAN) -o $@ src/preview.cpp
 build/host.exe: test/host.cpp
 	$(WIN) -std=c++17 -O1 $(WARN) -static -o $@ test/host.cpp -ld3d11 -ldxgi -ldinput8 -ldxguid -luuid -lgdi32
+build/locate: test/locate.cpp src/locate.hpp ; @mkdir -p build
+	g++ -std=c++17 -O2 $(WARN) -o $@ test/locate.cpp
 preview: build/preview
 clean: ; rm -rf build
 .PHONY: all preview clean

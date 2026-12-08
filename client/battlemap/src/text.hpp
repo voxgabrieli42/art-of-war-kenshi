@@ -37,6 +37,18 @@ struct Words {
   std::string mission(const std::string& s) const { static const std::map<std::string, const char*> t{{"idle", "a la espera"}, {"siege", "asedio"}, {"march", "en marcha"}, {"attack", "al ataque"}, {"return", "de regreso"}, {"defend", "en defensa"}}; return look(t, s); }
   std::string tier(int t) const { static const char* en[] = {"camp", "outpost", "village", "town", "city"}; static const char* e[] = {"campamento", "puesto", "aldea", "pueblo", "ciudad"}; return es ? e[std::clamp(t, 0, 4)] : en[std::clamp(t, 0, 4)]; }
 
+  std::string rankName(const std::string& s) const { static const std::map<std::string, const char*> t{{"recruit", "recluta"}, {"member", "miembro"}, {"officer", "oficial"}, {"governor", "gobernador"}, {"marshal", "mariscal"}, {"steward", "senescal"}, {"ruler", "gobernante"}}; return look(t, s); }
+  std::string left(double seconds) const { // time until the wipe
+    const int h = int(seconds / 3600), d = h / 24; if (d >= 2) return es ? "quedan " + std::to_string(d) + " días" : std::to_string(d) + " days left";
+    if (h >= 1) return es ? (h == 1 ? "queda 1 hora" : "quedan " + std::to_string(h) + " horas") : std::to_string(h) + (h == 1 ? " hour left" : " hours left");
+    return (*this)("less than an hour left", "queda menos de una hora");
+  }
+  std::string refusal(const std::string& code, const std::string& text) const {
+    static const std::map<std::string, const char*> t{{"name_taken", "Ese nombre ya está cogido."}, {"bad_name", "El nombre necesita al menos 2 letras."}, {"too_many", "Ya tienes el máximo de personajes de esta temporada."}, {"offline", "Primero conéctate al servidor."}, {"name_owned", "Ese nombre de jugador es de otra persona. Cámbialo en Multijugador."}, {"no_land", "No queda tierra libre para fundar una nación."},
+      {"closed", "Esa nación no admite jugadores."}, {"refused", "Esa nación no tiene sitio ahora mismo."}, {"no_such_faction", "Esa nación ya no existe."}, {"already_member", "Este personaje ya pertenece a una nación."}, {"no_character", "Ese personaje ya no existe."}};
+    auto it = es ? t.find(code) : t.end(); return it != t.end() ? it->second : text;
+  }
+
   // The server writes events in English. The common ones are rebuilt in Spanish from their data; the rest keep the original text.
   std::string event(const World& w, const Event& e) const {
     if (!es) return e.title;

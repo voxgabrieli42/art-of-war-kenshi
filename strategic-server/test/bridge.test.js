@@ -146,6 +146,7 @@ test('a player can found a faction and rules it under their own name', () => {
   ask(b, c, { t: 'player_join', uid: 'p2', name: 'Bo' });
   assert.equal(ask(b, c, { t: 'found_faction', uid: 'p2', name: 'The Wren Concord', ...at(b, w, free) }).code, 'name_taken');
   for (const s of w.sites) s.owner ??= w.factions.values().next().value.id;
+  for (const f of w.factions.values()) f.ai = false; // a computer-led nation would give up a border place (players.test.js)
   assert.equal(ask(b, c, { t: 'found_faction', uid: 'p2', name: 'Elsewhere', x: 0, z: 0 }).code, 'no_land');
 });
 

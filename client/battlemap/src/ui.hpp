@@ -1,5 +1,6 @@
 // The Battle Map window: what it shows and how it answers the mouse and keyboard. Drawing only; no Windows code.
 #pragma once
+#include <cstring>
 #include <functional>
 #include <memory>
 #include "canvas.hpp"
@@ -9,8 +10,8 @@
 namespace aow {
 
 struct Net { bool ok = false; int status = 0, ms = 0; size_t bytes = 0; int age = -1; std::string server, error; }; // the last answer of the map API
-enum class Action { None, Close, Multiplayer };
-enum class Key { Up, Down, Left, Right, In, Out, Fit, Territory, Next, Prev, Tab, Escape };
+enum class Action { None, Close, Multiplayer, Play, Save };
+enum class Key { Up, Down, Left, Right, In, Out, Fit, Territory, Next, Prev, Tab, Escape, Back, Enter };
 
 class Ui {
  public:
@@ -26,6 +27,15 @@ class Ui {
   void setNet(const Net& n) { net = n; }
   bool hasWorld() const { return world != nullptr; }
   void show(int which) { tab = which; }
+  void setLobby(const Lobby& l) { lobby = l; if (chosen >= 0 && !who()) { chosen = -1; step = 0; } }
+  void setGame(const Game& g) { if (game.menu && !g.menu) { step = 0; chosen = -1; heroName.clear(); nationName.clear(); } game = g; }
+  bool typing() const { return tab == 2 && field != 0; }
+  void type(uint32_t cp) { // a letter for the active field, as UTF-8
+    if (!typing() || cp < 32 || cp == 127 || (cp >= 128 && cp < 160) || cp > 0x7FF || cp == '<' || cp == '>') return;
+    std::string& s = field == 1 ? heroName : nationName; size_t n = 0; for (char c : s) n += (c & 0xC0) != 0x80; if (n >= (field == 1 ? 24u : 40u)) return;
+    if (cp < 128) s += char(cp); else { s += char(0xC0 | cp >> 6); s += char(0x80 | (cp & 63)); }
+  }
+  std::string order; // what Action::Play asks the server for, as JSON
   void pick(int faction) { selFaction = faction; stale = true; }
   bool dragging() const { return drag; }
 
@@ -47,11 +57,19 @@ class Ui {
   void wheel(int x, int y, int steps) {
     if (tab == 0 && mapR.has(x, y)) return zoomAt(x, y, std::pow(1.25f, float(steps)));
     if (tab == 0 && feedR.has(x, y)) feedScroll = std::clamp(feedScroll - steps * int(90 * s), 0, feedMax);
+    if (tab == 2 && listR.has(x, y)) listScroll = std::clamp(listScroll - steps * int(88 * s), 0, listMax);
     if (tab == 1 && tableR.has(x, y)) tableScroll = std::clamp(tableScroll - steps * int(108 * s), 0, tableMax);
   }
   Action key(Key k) {
     if (k == Key::Escape) return Action::Close;
-    if (k == Key::Tab) { tab = 1 - tab; return Action::None; }
+    if (typing()) {
+      std::string& s = field == 1 ? heroName : nationName;
+      if (k == Key::Back) { while (!s.empty() && (s.back() & 0xC0) == 0x80) s.pop_back(); if (!s.empty()) s.pop_back(); }
+      if (k == Key::Enter) { if (field == 1) return toFactions(-1); return play("found", -1); }
+      return Action::None;
+    }
+    if (k == Key::Tab) { tab = (tab + 1) % 3; return Action::None; }
+    if (tab == 2) { if (k == Key::Up) wheel(listR.x, listR.y, 1); if (k == Key::Down) wheel(listR.x, listR.y, -1); return Action::None; }
     if (tab == 1) { if (k == Key::Up) wheel(tableR.x, tableR.y, 1); if (k == Key::Down) wheel(tableR.x, tableR.y, -1); return Action::None; }
     const float step = 80 * s / scale(); const int mid[2] = {mapR.x + mapR.w / 2, mapR.y + mapR.h / 2};
     switch (k) {
@@ -67,7 +85,7 @@ class Ui {
     if (c.w != W || c.h != H) c.resize(W, H);
     c.clipAll(); hits.clear(); c.fill({0, 0, W, H}, rgb(BG));
     header(c); const Rect body{0, u(52), W, H - u(52) - u(26)};
-    if (!world) waiting(c, body); else if (tab == 0) battle(c, body); else factions(c, body);
+    if (tab == 2) join(c, body); else if (!world) waiting(c, body); else if (tab == 0) battle(c, body); else factions(c, body);
     footer(c); c.clipAll(); c.outline({0, 0, W, H}, 0, rgb(0x35414E), float(std::max(1, u(1))));
   }
 
@@ -80,6 +98,7 @@ class Ui {
   float cx = 500, cy = 500, zoom = 1; bool drag = false; int moved = 0; Rect mapR, feedR, tableR; Hover hover;
   bool layers[4] = {true, true, true, true}; // territory, armies, trade, events
   bool cats[5] = {true, true, true, true, true}; int region = -1, range = 1, feedScroll = 0, feedMax = 0, tableScroll = 0, tableMax = 0, selFaction = -1; int64_t selEvent = -1;
+  Lobby lobby; Game game; int step = 0, chosen = -1, field = 0, listScroll = 0, listMax = 0; std::string heroName, nationName; Rect listR; // joining: 0 pick a character, 1 pick a nation
   bool stale = true; Canvas base; std::vector<int16_t> cell; int cellW = 0, cellH = 0, cellStep = 2; // the territory picture, redrawn only when it changes
 
   int u(float v) const { return int(std::lround(v * s)); }
@@ -125,12 +144,12 @@ class Ui {
     c.fill({0, 0, W, u(52)}, rgb(PANEL)); c.fill({0, u(52) - 1, W, 1}, rgb(LINE));
     c.circle(float(u(26)), float(u(26)), float(u(6)), rgb(RED)); c.ring(float(u(26)), float(u(26)), float(u(11)), std::max(1.f, s * 1.6f), rgb(RED, 0.5f));
     int x = c.text(u(46), u(14), "BATTLE MAP", u(18), rgb(TEXT), true) + u(8); x = c.text(x, u(18), "Art of War", u(13), rgb(DIM)) + u(26);
-    const char* names[] = {t("Battle Map", "Mapa de batalla"), t("Factions", "Facciones"), t("Multiplayer", "Multijugador")};
-    for (int i = 0; i < 3; i++) {
+    const char* names[] = {t("Battle Map", "Mapa de batalla"), t("Factions", "Facciones"), t("Play", "Jugar"), t("Multiplayer", "Multijugador")};
+    for (int i = 0; i < 4; i++) {
       const int w = c.textWidth(names[i], u(14), true) + u(28); const Rect r{x, u(9), w, u(34)}; const bool sel = i == tab;
       if (sel) c.round(r, float(u(7)), rgb(0x2B3947)); else if (over(r)) c.round(r, float(u(7)), rgb(0x202A35));
       c.textMid(r, names[i], u(14), rgb(sel ? TEXT : DIM), true);
-      hit(r, [this, i] { if (i == 2) return Action::Multiplayer; tab = i; return Action::None; }); x += w + u(6);
+      hit(r, [this, i] { if (i == 3) return Action::Multiplayer; tab = i; field = 0; return Action::None; }); x += w + u(6);
     }
     const Rect close{W - u(44), u(11), u(30), u(30)}; if (over(close)) c.round(close, float(u(6)), rgb(0x3A2226));
     const float a = float(close.x + u(9)), b = float(close.y + u(9)), e = float(u(12)); c.line(a, b, a + e, b + e, 2 * s, rgb(TEXT)); c.line(a + e, b, a, b + e, 2 * s, rgb(TEXT)); hit(close, [] { return Action::Close; });
@@ -143,13 +162,99 @@ class Ui {
     std::string a = "API  GET http://" + (net.server.empty() ? std::string("?") : net.server) + "/v1/map";
     if (net.ok) a += "   " + std::to_string(net.status) + "   " + std::to_string(net.ms) + " ms   " + t.number(double(net.bytes) / 1024) + " KB   " + (net.age < 2 ? t("updated now", "actualizado ahora") : std::string(t("updated ", "actualizado hace ")) + std::to_string(net.age) + t(" s ago", " s"));
     else a += "   " + net.error;
-    const std::string keys = tab == 0 ? t("wheel zoom · drag move · J/K events · F fit · T territory · Tab factions · F1 close", "rueda: zoom · arrastrar: mover · J/K: eventos · F: ajustar · T: territorio · Tab: facciones · F1: cerrar") : t("Tab map · F1 close", "Tab: mapa · F1: cerrar");
+    const std::string keys = tab == 2 ? t("F1 close", "F1: cerrar") : tab == 0 ? t("wheel zoom · drag move · J/K events · F fit · T territory · Tab factions · F1 close", "rueda: zoom · arrastrar: mover · J/K: eventos · F: ajustar · T: territorio · Tab: facciones · F1: cerrar") : t("Tab play · F1 close", "Tab: jugar · F1: cerrar");
     const int kw = c.textWidth(keys, u(11)); c.text(u(14), y + u(6), c.ellipsis(a, u(11), W - kw - u(48)), u(11), rgb(net.ok ? DIM : RED)); c.textRight(W - u(14), y + u(6), keys, u(11), rgb(DIM));
   }
   void waiting(Canvas& c, Rect b) {
     c.textMid({b.x, b.y + b.h / 2 - u(40), b.w, u(30)}, t("Waiting for the war map…", "Esperando el mapa de la guerra…"), u(20), rgb(TEXT), true);
     c.textMid({b.x, b.y + b.h / 2, b.w, u(24)}, net.error.empty() ? t("Asking the server", "Consultando al servidor") : net.error, u(14), rgb(DIM));
     c.textMid({b.x, b.y + b.h / 2 + u(28), b.w, u(24)}, t("To join a server, open the Multiplayer tab.", "Para unirte a un servidor, abre la pestaña Multijugador."), u(14), rgb(DIM));
+  }
+
+  // ── joining: a character, then a nation, then the world ──
+  const Character* who() const { for (const Character& c : lobby.characters) if (c.id == chosen) return &c; return nullptr; }
+  Action toFactions(int character) { // -1: a new character called heroName
+    size_t n = 0; for (char c : heroName) n += (c & 0xC0) != 0x80;
+    if (character < 0 && n < 2) { lobby.code = "bad_name"; lobby.error = "The name needs at least 2 letters."; field = 1; return Action::None; }
+    chosen = character; lobby.code.clear(); lobby.error.clear(); field = 0; if (const Character* c = who()) if (!c->faction.empty()) return play("keep", -1);
+    step = 1; listScroll = 0; return Action::None;
+  }
+  Action play(const char* choice, int id) {
+    if (lobby.busy || !game.menu || game.entering) return Action::None;
+    nlohmann::json f{{"choice", choice}}; if (id >= 0) f["id"] = id; if (!std::strcmp(choice, "found")) f["name"] = nationName;
+    nlohmann::json j{{"faction", f}}; if (chosen >= 0) j["character"] = chosen; else { j["character"] = nullptr; j["newName"] = heroName; }
+    order = j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace); lobby.busy = true; lobby.code.clear(); lobby.error.clear(); field = 0; return Action::Play;
+  }
+  bool button(Canvas& c, Rect r, const std::string& text, bool main, std::function<Action()> f) {
+    c.round(r, float(u(7)), main ? rgb(over(r) ? 0x5FD69C : GREEN) : rgb(over(r) ? 0x3A4C5F : 0x2B3947)); c.textMid(r, c.ellipsis(text, u(14), r.w - u(16), true), u(14), rgb(main ? BG : TEXT), true); hit(r, std::move(f)); return over(r);
+  }
+  void input(Canvas& c, Rect r, int id, const std::string& text, const char* hint) {
+    c.round(r, float(u(7)), rgb(BG)); c.outline(r, float(u(7)), rgb(field == id ? GREEN : over(r) ? DIM : LINE), field == id ? 2 * s : 1.f); on(r, [this, id] { field = id; });
+    const int y = r.y + (r.h - u(20)) / 2; c.clip(r.inset(u(4))); int x = r.x + u(12); if (text.empty() && field != id) c.text(x, y, hint, u(14), rgb(DIM)); else { const int w = c.textWidth(text, u(15)); if (w > r.w - u(28)) x -= w - (r.w - u(28)); x = c.text(x, y, text, u(15), rgb(TEXT)); }
+    if (field == id) c.fill({x + u(1), y, std::max(1, u(2)), u(20)}, rgb(GREEN));
+    c.clipAll();
+  }
+  void message(Canvas& c, Rect b, const std::string& title, const std::vector<std::string>& lines) {
+    int y = b.y + b.h / 2 - u(90); c.textMid({b.x, y, b.w, u(34)}, title, u(22), rgb(TEXT), true); y += u(48); for (const std::string& l : lines) for (const std::string& q : c.wrap(l, u(15), b.w, 3)) { c.textMid({b.x, y, b.w, u(24)}, q, u(15), rgb(DIM)); y += u(26); }
+  }
+  void join(Canvas& c, Rect b) {
+    const int iw = std::min(b.w - u(48), u(1060)); Rect in{b.x + (b.w - iw) / 2, b.y + u(22), iw, b.h - u(44)}; listR = {}; listMax = 0;
+    if (lobby.known) { c.textRight(in.x + in.w, in.y + u(6), t("Season ", "Temporada ") + std::to_string(lobby.season) + " · " + t.left(lobby.secondsLeft), u(14), rgb(lobby.secondsLeft < 2 * 86400 ? RED : GOLD), true); }
+    const Rect mid{in.x + in.w / 2 - u(150), in.y + in.h / 2 + u(50), u(300), u(42)};
+    if (game.entering) return message(c, in, t("Entering the world…", "Entrando en el mundo…"), {game.character});
+    if (game.stuck) return manual(c, in);
+    if (!game.menu) {
+      if (game.character.empty()) return message(c, in, t("You are already in a game", "Ya estás en una partida"), {t("To pick a character of this server, go back to Kenshi's main menu.", "Para elegir un personaje de este servidor, vuelve al menú principal de Kenshi.")});
+      const std::string ago = game.savedAgo < 0 ? t("Not saved yet.", "Aún sin guardar.") : game.savedAgo < 60 ? t("Saved just now.", "Guardado ahora mismo.") : std::string(t("Saved ", "Guardado hace ")) + std::to_string(game.savedAgo / 60) + t(" min ago.", " min.");
+      message(c, in, game.character, {game.editing ? t("Finish creating the character to begin.", "Termina de crear el personaje para empezar.") : ago + t(" It also saves by itself every 10 minutes.", " También se guarda solo cada 10 minutos."), t("To change character, go back to Kenshi's main menu.", "Para cambiar de personaje, vuelve al menú principal de Kenshi.")});
+      if (!game.editing) button(c, {mid.x, mid.y + u(20), mid.w, mid.h}, t("Save now", "Guardar ahora"), true, [] { return Action::Save; });
+      return;
+    }
+    if (!lobby.known || !lobby.online) {
+      message(c, in, t("You are not connected", "No estás conectado"), {!lobby.error.empty() ? t.refusal(lobby.code, lobby.error) : t("Join a server: this screen opens by itself afterwards.", "Únete a un servidor: después esta pantalla se abre sola.")});
+      button(c, mid, t("Join a server", "Unirse a un servidor"), true, [] { return Action::Multiplayer; }); return;
+    }
+    const bool fresh = chosen < 0; const Character* h = who(); const std::string name = fresh ? heroName : h ? h->name : "";
+    c.text(in.x, in.y, step == 0 ? t("Who are you?", "¿Quién eres?") : std::string(t("The nation of ", "La nación de ")) + name, u(24), rgb(TEXT), true);
+    c.text(in.x, in.y + u(36), step == 0 ? t("Pick a character or create a new one. Everybody shares this world until the season ends.", "Elige un personaje o crea uno nuevo. Todos compartís este mundo hasta que acabe la temporada.") : t("Start on your own, join a nation or found yours.", "Empieza por tu cuenta, únete a una nación o funda la tuya."), u(14), rgb(DIM));
+    const Rect body{in.x, in.y + u(74), in.w, in.h - u(74) - u(44)}; if (step == 0) characters(c, body); else nations(c, body);
+    const Rect note{in.x, in.y + in.h - u(32), in.w, u(28)}; if (lobby.busy) c.textMid(note, t("Asking the server…", "Consultando al servidor…"), u(14), rgb(DIM)); else if (!lobby.error.empty()) c.textMid(note, t.refusal(lobby.code, lobby.error), u(15), rgb(RED), true);
+  }
+  void manual(Canvas& c, Rect in) { // the plugin could not start the game by itself
+    message(c, in, t("One step by hand", "Un paso a mano"), {t("This build of Kenshi does not let the mod start the game by itself. Close this screen (F1) and in the main menu choose:", "Esta versión de Kenshi no deja que el mod empiece la partida solo. Cierra esta pantalla (F1) y en el menú principal elige:"), game.start});
+    button(c, {in.x + in.w / 2 - u(150), in.y + in.h / 2 + u(70), u(300), u(42)}, t("Understood", "Entendido"), true, [] { return Action::Close; });
+  }
+  void characters(Canvas& c, Rect b) {
+    const int side = u(360), gap = u(16), ch = u(82); const Rect make{b.x + b.w - side, b.y, side, u(214)}; listR = {b.x, b.y, b.w - side - gap, b.h};
+    c.round(make, float(u(10)), rgb(PANEL)); c.outline(make, float(u(10)), rgb(LINE)); c.text(make.x + u(18), make.y + u(16), t("New character", "Personaje nuevo"), u(17), rgb(TEXT), true);
+    input(c, {make.x + u(18), make.y + u(50), make.w - u(36), u(40)}, 1, heroName, t("Name", "Nombre")); int y = make.y + u(100); for (const std::string& l : c.wrap(t("You shape the body and face in Kenshi's own editor.", "El cuerpo y la cara los eliges en el editor de Kenshi."), u(12), make.w - u(36), 2)) { c.text(make.x + u(18), y, l, u(12), rgb(DIM)); y += u(18); }
+    button(c, {make.x + u(18), make.y + make.h - u(58), make.w - u(36), u(40)}, t("Create", "Crear"), true, [this] { return toFactions(-1); });
+    listMax = std::max(0, int(lobby.characters.size()) * ch - listR.h); listScroll = std::clamp(listScroll, 0, listMax); c.clip(listR);
+    if (lobby.characters.empty()) c.textMid({listR.x, listR.y + u(60), listR.w, u(30)}, t("You have no characters this season yet.", "Aún no tienes personajes en esta temporada."), u(15), rgb(DIM));
+    for (size_t i = 0; i < lobby.characters.size(); i++) {
+      const Character& p = lobby.characters[i]; const Rect r{listR.x, listR.y + int(i) * ch - listScroll, listR.w - u(10), ch - u(10)}; if (r.y + r.h < listR.y || r.y > listR.y + listR.h) continue;
+      const int top = std::max(r.y, listR.y), id = p.id; c.round(r, float(u(10)), rgb(over(r) ? 0x232E39 : CARD)); c.outline(r, float(u(10)), rgb(over(r) ? GREEN : LINE)); const int tw = u(170);
+      c.text(r.x + u(18), r.y + u(12), c.ellipsis(p.name, u(18), r.w - tw - u(30), true), u(18), rgb(TEXT), true);
+      const std::string sub = p.faction.empty() ? t("No nation", "Sin nación") : (p.title.empty() ? t.rankName(p.rank) : t.title(p.title)) + " · " + p.faction; c.text(r.x + u(18), r.y + u(42), c.ellipsis(sub, u(13), r.w - tw - u(30)), u(13), rgb(p.faction.empty() ? DIM : GOLD));
+      c.textRight(r.x + r.w - u(18), r.y + u(16), t("Play", "Jugar"), u(16), rgb(GREEN), true); c.textRight(r.x + r.w - u(18), r.y + u(43), p.saved ? t("saved game found", "con partida guardada") : t("starts afresh here", "empieza de nuevo aquí"), u(12), rgb(DIM)); hit({r.x, top, r.w, std::max(0, r.y + r.h - top)}, [this, id] { return toFactions(id); });
+    }
+    scrollbar(c, listR, listScroll, listMax); c.clipAll();
+  }
+  void nations(Canvas& c, Rect b) {
+    const int side = u(360), gap = u(16), rh = u(56); const Rect alone{b.x + b.w - side, b.y, side, u(132)}, own{alone.x, alone.y + alone.h + gap, side, u(188)}, list{b.x, b.y, b.w - side - gap, b.h};
+    for (const Rect& r : {alone, own, list}) { c.round(r, float(u(10)), rgb(PANEL)); c.outline(r, float(u(10)), rgb(LINE)); }
+    c.text(alone.x + u(18), alone.y + u(16), t("On your own", "Por tu cuenta"), u(17), rgb(TEXT), true); c.text(alone.x + u(18), alone.y + u(42), t("You can join or found one later.", "Puedes unirte o fundar una más tarde."), u(12), rgb(DIM)); button(c, {alone.x + u(18), alone.y + alone.h - u(54), side - u(36), u(40)}, t("Start without a nation", "Empezar sin nación"), true, [this] { return play("none", -1); });
+    c.text(own.x + u(18), own.y + u(16), t("Found a nation", "Fundar una nación"), u(17), rgb(TEXT), true); input(c, {own.x + u(18), own.y + u(48), side - u(36), u(40)}, 2, nationName, t("Name of the nation", "Nombre de la nación")); c.text(own.x + u(18), own.y + u(98), t("You get a small place near the start, and rule it.", "Recibes un lugar cerca del inicio, y tú gobiernas."), u(12), rgb(DIM)); button(c, {own.x + u(18), own.y + own.h - u(54), side - u(36), u(40)}, t("Found and start", "Fundar y empezar"), true, [this] { return play("found", -1); });
+    button(c, {own.x, own.y + own.h + gap, u(130), u(36)}, t("Back", "Volver"), false, [this] { step = 0; chosen = -1; field = 0; lobby.error.clear(); return Action::None; });
+    c.text(list.x + u(18), list.y + u(16), t("Join a nation", "Unirse a una nación"), u(17), rgb(TEXT), true); listR = {list.x + u(6), list.y + u(50), list.w - u(12), list.h - u(58)}; std::vector<const Faction*> open; if (world) for (const Faction& f : world->factions) if (f.open) open.push_back(&f);
+    listMax = std::max(0, int(open.size()) * rh - listR.h); listScroll = std::clamp(listScroll, 0, listMax); c.clip(listR); if (open.empty()) c.textMid({listR.x, listR.y + u(40), listR.w, u(30)}, t("No nation takes players right now.", "Ahora mismo ninguna nación admite jugadores."), u(14), rgb(DIM));
+    for (size_t i = 0; i < open.size(); i++) {
+      const Faction& f = *open[i]; const Rect r{listR.x, listR.y + int(i) * rh - listScroll, listR.w - u(8), rh - u(6)}; if (r.y + r.h < listR.y || r.y > listR.y + listR.h) continue;
+      const int top = std::max(r.y, listR.y), id = f.id, tw = u(150); c.round(r, float(u(7)), rgb(over(r) ? 0x232E39 : CARD)); c.round({r.x, r.y + u(6), u(4), r.h - u(12)}, float(u(2)), f.colour); c.text(r.x + u(16), r.y + u(6), c.ellipsis(f.name, u(15), r.w - tw - u(24), true), u(15), rgb(TEXT), true);
+      c.text(r.x + u(16), r.y + u(27), c.ellipsis(t.title(f.title) + " " + f.ruler, u(12), r.w - tw - u(24)), u(12), mix(f.colour, rgb(0xFFFFFF), 0.45f)); c.textRight(r.x + r.w - u(14), r.y + u(6), t("power ", "poder ") + std::to_string(f.score), u(13), rgb(TEXT)); c.textRight(r.x + r.w - u(14), r.y + u(27), over(r) ? t("Join and start", "Unirse y empezar") : places(f.places), u(12), rgb(over(r) ? GREEN : DIM));
+      hit({r.x, top, r.w, std::max(0, std::min(r.y + r.h, listR.y + listR.h) - top)}, [this, id] { return play("join", id); });
+    }
+    scrollbar(c, listR, listScroll, listMax); c.clipAll();
   }
 
   // ── battle map ──

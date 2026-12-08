@@ -1,0 +1,114 @@
+// Who plays, and for how long: the characters of each player, their first faction, and the season the world lives in.
+// The in-game plugin asks for this when a player joins the server (GET /v1/me, POST /v1/play on the map port).
+import crypto from 'node:crypto';
+import { BridgeError, cleanName } from './bridge.js';
+import { log } from './sim.js';
+import { titleOf } from './hierarchy.js';
+
+export const SEASON_DAYS = 63, MAX_CHARACTERS = 8;
+const DAY = 86400000, HOUR = 3600000;
+const need = (ok, code, message) => { if (!ok) throw new BridgeError(code, message); };
+const hash = (t) => crypto.createHash('sha256').update(t).digest('hex');
+const sameName = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }) === 0;
+
+// ───────────── Seasons ─────────────
+// The id names the season's saved games, so a game saved before a wipe is never loaded after it.
+export const newSeason = (n, now, days) => ({ n, id: crypto.randomBytes(3).toString('hex'), start: now, end: now + days * DAY, told: [] });
+
+// A world from before seasons existed starts its first one now. An explicit length also applies to the running season.
+export function ensureSeason(w, { now = Date.now(), days = null } = {}) {
+  w.era ||= newSeason(1, now, days ?? SEASON_DAYS);
+  if (days != null) w.era.end = w.era.start + days * DAY;
+  return w.era;
+}
+
+// The next world keeps who owns which player name, and nothing else. Connections stay up.
+export function carryPlayers(old, next, { now = Date.now(), days = SEASON_DAYS } = {}) {
+  next.era = newSeason((old.era?.n ?? 0) + 1, now, days);
+  for (const a of old.accounts?.values() ?? []) next.accounts.set(a.uid, { uid: a.uid, name: a.name, key: a.key ?? null, faction: null, member: null, site: null, pos: null, online: !!a.online, session: a.session ?? null, characters: [], character: null });
+  return next;
+}
+
+const NOTICES = [[24 * HOUR, '24 hours'], [HOUR, 'one hour'], [10 * 60000, '10 minutes']];
+export function announceEnd(w, now = Date.now()) { // tell everybody a day, an hour and ten minutes before the wipe
+  const left = w.era.end - now, due = NOTICES.filter(([ms]) => left <= ms && !w.era.told.includes(ms));
+  if (left <= 0 || !due.length) return null;
+  w.era.told.push(...due.map(([ms]) => ms));
+  return log(w, 'season_end', `Season ${w.era.n} ends in less than ${due[due.length - 1][1]}: the world will start anew`);
+}
+
+// ───────────── Characters ─────────────
+export class Players {
+  constructor({ getWorld, bridge, now = Date.now }) { this.getWorld = getWorld; this.bridge = bridge; this.now = now; }
+
+  #account(name, token) {
+    need(typeof token === 'string' && /^[0-9a-f]{64}$/.test(token), 'bad_key', 'a 64-character hex key is required');
+    need(typeof name === 'string' && name.length > 0 && name.length <= 64, 'bad_name', 'name is required');
+    const a = [...(this.getWorld().accounts?.values() ?? [])].find((x) => x.name === name);
+    if (a?.key) need(crypto.timingSafeEqual(Buffer.from(a.key), Buffer.from(hash(token))), 'name_owned', 'that player name belongs to somebody else');
+    return a ?? null;
+  }
+
+  // Bring the list of characters up to date with what happened to the one being played.
+  #sync(w, a) {
+    a.characters ||= []; a.character ??= null;
+    if (!a.characters.length && a.faction != null) { // an account from before there were characters
+      const c = this.#make(w, a.name); c.faction = a.faction; c.member = a.member; a.characters.push(c); a.character = c.id;
+    }
+    const now = a.characters.find((c) => c.id === a.character);
+    if (now) { now.faction = a.faction; now.member = a.member; }
+    for (const c of a.characters) if (c.faction != null && !w.factions.get(c.faction)?.members.some((m) => m.id === c.member)) { c.faction = null; c.member = null; } // expelled, or the nation fell
+    if (now) { a.faction = now.faction; a.member = now.member; }
+  }
+  #make(w, name) {
+    const id = (w.nextCharacterId = (w.nextCharacterId ?? 0) + 1), plain = name.normalize('NFD').replace(/\p{M}/gu, '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24);
+    return { id, name, faction: null, member: null, created: this.now(), played: null, save: `AoW-${w.era.id}-${id}${plain ? `-${plain}` : ''}` };
+  }
+  #show(w, c) {
+    const f = c.faction != null ? w.factions.get(c.faction) : null, m = f?.members.find((x) => x.id === c.member);
+    return { id: c.id, name: c.name, created: c.created, played: c.played, save: c.save, faction: f ? { id: f.id, name: f.name } : null, rank: m ? m.rank : null, title: m?.rank === 'ruler' ? titleOf(f, w.sites.filter((s) => s.owner === f.id).length) : null };
+  }
+
+  season() { const e = this.getWorld().era; return { n: e.n, id: e.id, start: e.start, end: e.end, secondsLeft: Math.max(0, Math.round((e.end - this.now()) / 1000)) }; }
+
+  me(name, token) {
+    const w = this.getWorld(), a = this.#account(name, token); if (a) this.#sync(w, a);
+    return { season: this.season(), player: { name, online: !!a?.online }, character: a?.character ?? null, characters: (a?.characters ?? []).map((c) => this.#show(w, c)), most: MAX_CHARACTERS };
+  }
+
+  // { name, character: id | null, newName, faction: { choice: 'keep' | 'none' | 'join' | 'found', id, name } }
+  // All or nothing: when the faction part is refused, no character is made and the old one stays.
+  play(token, body) {
+    need(body && typeof body === 'object' && !Array.isArray(body), 'bad_request', 'a JSON object is required');
+    const w = this.getWorld(), a = this.#account(body.name, token);
+    need(a?.online, 'offline', 'connect to the game server first');
+    this.#sync(w, a);
+    let c = null; const made = body.character == null, want = body.faction && typeof body.faction === 'object' ? body.faction : {}, choice = want.choice ?? 'keep';
+    need(['keep', 'none', 'join', 'found'].includes(choice), 'bad_choice', 'faction.choice must be keep, none, join or found');
+    if (made) {
+      const name = cleanName(body.newName, 24);
+      need([...name].length >= 2, 'bad_name', 'the name needs at least 2 letters');
+      need(a.characters.length < MAX_CHARACTERS, 'too_many', `at most ${MAX_CHARACTERS} characters each season`);
+      for (const o of w.accounts.values()) need(!(o.characters ?? []).some((x) => sameName(x.name, name)), 'name_taken', 'another character has that name');
+      c = this.#make(w, name);
+    } else { c = a.characters.find((x) => x.id === body.character); need(c, 'no_character', 'unknown character'); }
+
+    const before = { faction: a.faction, member: a.member, character: a.character, site: a.site };
+    const joins = choice === 'join' || choice === 'found';
+    need(!joins || c.faction == null, 'already_member', 'this character already belongs to a nation');
+    a.faction = c.faction; a.member = c.member; a.character = c.id;
+    try {
+      if (choice === 'found') this.bridge.found(w, a, { name: want.name, ruler: c.name, at: START });
+      if (choice === 'join') this.bridge.enlist(w, a, want.id, c.name);
+    } catch (e) { Object.assign(a, before); throw e; }
+    if (made) a.characters.push(c);
+    if (before.character !== a.character) { a.site = null; this.bridge.swap(w, before, a); } // the other character goes to sleep
+    c.faction = a.faction; c.member = a.member; c.played = this.now(); a.key ??= hash(token);
+    return { season: this.season(), created: made, character: this.#show(w, c) };
+  }
+
+  forget(uid) { const a = this.getWorld().accounts?.get(uid); if (a) a.key = null; return !!a; } // a player who lost their key: the next one to connect with the name owns it
+}
+
+// Where new characters begin: The Hub, in Kenshi units (from KenshiMP's own test notes). A nation founded on joining starts on the nearest free land.
+export const START = { x: -51200, z: 2700 };

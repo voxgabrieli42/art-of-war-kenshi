@@ -20,7 +20,7 @@ const CATEGORY = {
   captured: 'conquest', razed: 'conquest',
   founded: 'growth', colony: 'growth', settlement: 'growth', player_faction: 'growth', growth: 'growth',
   secession: 'upheaval', collapse: 'upheaval', crisis: 'upheaval', extinct: 'upheaval', dissolved: 'upheaval',
-  disaster: 'disaster',
+  disaster: 'disaster', season_end: 'upheaval',
   trade: 'trade', route_cut: 'trade', raid: 'trade',
   bounty_placed: 'bounty', bounty_claimed: 'bounty', bounty_expired: 'bounty',
   spy: 'intrigue', spy_caught: 'intrigue',
@@ -114,6 +114,20 @@ export function addPlayerFaction(w, { siteId, name, ruler = null }) {
   if (ruler) refreshLeader(w, f);
   log(w, 'player_faction', `Player faction ${f.name} (${f.leader}) was founded at ${SN(w, siteId)}`, { faction: f.id });
   return f;
+}
+
+// A grown world has no free land half of the time, and a player who founds a nation needs some: the nearest small border
+// place of a big computer-led nation leaves it. Never a capital, a town, or a place where armies stand or are heading.
+export function breakaway(w, x, y) {
+  const busy = new Set([...w.armies.values()].flatMap((a) => [a.site, a.target])); let best = null, bd = Infinity;
+  for (const s of w.sites) {
+    const f = s.owner != null ? w.factions.get(s.owner) : null; if (!f?.ai || s.id === f.capital || s.tier > 2 || busy.has(s.id) || sitesOf(w, f).length < 3) continue;
+    const d = (s.x - x) ** 2 + (s.y - y) ** 2; if (d < bd) { bd = d; best = s; }
+  }
+  if (!best) return null;
+  const f = w.factions.get(best.owner); best.owner = null; best.garrison = 0; reindex(w);
+  log(w, 'secession', `${best.name} broke away from ${f.name} to follow a new leader`, { faction: f.id, site: best.id });
+  return best;
 }
 
 // Scripted stand-ins for human players: same Faction type (kind 'player'), driven by the AI

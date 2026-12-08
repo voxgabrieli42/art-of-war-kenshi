@@ -1,9 +1,10 @@
-// KenshiAoW.dll: the Battle Map inside Kenshi. Ogre loads it from Plugins_x64.cfg, next to the KenshiMP client.
+// KenshiAoW.dll: the Battle Map inside Kenshi, and the way into the shared world (pick a character and a nation). Ogre loads it from Plugins_x64.cfg, next to the KenshiMP client.
 //
-// It uses no game addresses, so it does not care which Kenshi build runs it:
+// It uses no fixed game addresses, so it does not care which Kenshi build runs it:
 //   screen    IDXGISwapChain::Present. The finished picture is copied over the frame; the game's D3D11 state is never touched.
 //   keyboard  DirectInput, which is how Kenshi reads keys. The game no longer sees F1, and F6 reaches it as F1 (the tutorial).
 //   mouse     While the map is open, the game sees no clicks and no wheel.
+//   games     Starting, loading and saving go through Kenshi's own SaveManager, found by its shape (locate.hpp). If it is not found, the player is told what to click.
 // Only the worker thread draws and only the network thread talks to the server, so the game never waits for either.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -14,6 +15,7 @@
 #include <windowsx.h>
 #include <d3d11.h>
 #include <dinput.h>
+#include <bcrypt.h>
 #include <shlobj.h>
 #include <atomic>
 #include <chrono>
@@ -25,6 +27,7 @@
 #include <thread>
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "fonts.hpp"
+#include "locate.hpp"
 #include "ui.hpp"
 
 using namespace aow;
@@ -41,16 +44,85 @@ __attribute__((format(__MINGW_PRINTF_FORMAT, 1, 2))) void say(const char* f, ...
 }
 
 // ── shared state ──
-std::atomic<bool> g_open{false}; std::atomic<int> g_w{0}, g_h{0}, g_mx{0}, g_my{0}; std::atomic<HWND> g_hwnd{nullptr}; std::atomic<bool> g_multiplayer{false}; std::atomic<ULONGLONG> g_closedAt{0};
-struct Input { enum Kind { Move, Press, Release, Wheel, KeyDown } kind; int x, y, v; };
+std::atomic<bool> g_open{false}; std::atomic<int> g_w{0}, g_h{0}, g_mx{0}, g_my{0}; std::atomic<HWND> g_hwnd{nullptr}; std::atomic<bool> g_multiplayer{false}; std::atomic<ULONGLONG> g_closedAt{0}; std::atomic<bool> g_place{false}; // g_place: put the pointer where the mouse already is
+struct Input { enum Kind { Move, Press, Release, Wheel, KeyDown, Char } kind; int x, y, v; };
 std::mutex g_lock; std::condition_variable g_wake; std::deque<Input> g_input; std::shared_ptr<World> g_fresh; Net g_net; Clock::time_point g_netAt; std::string g_player; bool g_dirty = true;
 std::mutex g_frameLock; std::vector<uint8_t> g_frame; int g_fw = 0, g_fh = 0; uint64_t g_frameNo = 0; // the last finished picture
-std::condition_variable g_poll; std::mutex g_pollLock;
+std::condition_variable g_poll; std::mutex g_pollLock; bool g_pollNow = false;
+Lobby g_lobby; int g_lobbyNo = 0; std::string g_order; std::atomic<bool> g_showPlay{false}; // the player's characters, and what the player asked for (under g_lock)
 
 void post(Input i) { { std::lock_guard<std::mutex> l(g_lock); if (i.kind == Input::Move && !g_input.empty() && g_input.back().kind == Input::Move) g_input.back() = i; else if (g_input.size() < 512) g_input.push_back(i); } g_wake.notify_one(); }
 // The game may read the key or click that closed the map a little after we did, so it stays shut out for a moment.
 bool shutOut() { return g_open || GetTickCount64() - g_closedAt < 300; }
-void setOpen(bool on) { if (!on && g_open) g_closedAt = GetTickCount64(); if (g_open.exchange(on) == on) return; { std::lock_guard<std::mutex> l(g_lock); g_dirty = true; g_input.clear(); g_input.push_back({Input::Release, 0, 0, 0}); } g_wake.notify_one(); g_poll.notify_one(); }
+void poll();
+void setOpen(bool on) { if (!on && g_open) g_closedAt = GetTickCount64(); if (g_open.exchange(on) == on) return; { std::lock_guard<std::mutex> l(g_lock); g_dirty = true; g_input.clear(); g_input.push_back({Input::Release, 0, 0, 0}); } g_wake.notify_one(); poll(); }
+
+void poll() { { std::lock_guard<std::mutex> l(g_pollLock); g_pollNow = true; } g_poll.notify_one(); }
+
+// ── Kenshi's saved games ──
+constexpr const char* START = "21-kenshi-online.mod"; // the "Multiplayer" start of kenshi-online.mod
+constexpr int SAVE_EVERY = 600, FIRST_SAVE = 60;       // seconds
+struct GameString { union { char near_[16]; const char* text; }; size_t size, room; void* spare; }; // std::string as Kenshi's compiler (Visual C++ 2010) lays it out
+struct Task { enum Kind { None, New, Load, Save } kind = None; std::string name; Clock::time_point since; };
+std::atomic<bool> g_located{false}; Kenshi g_kenshi; // written once, before g_located
+std::mutex g_gameLock; Task g_task; Game g_game; std::string g_playing; std::vector<std::string> g_savePaths; Clock::time_point g_enteredAt, g_savedAt, g_saveDue;
+
+int order(char* manager) { int v; std::memcpy(&v, manager + 0xA0, 4); return v; } // the order SaveManager has yet to carry out: 1 save, 2 load, 4 new game
+std::string gameString(const char* at) {
+  GameString s; std::memcpy(&s, at, sizeof s); if (s.size > 600 || s.room < s.size || s.room > 4096) return {};
+  const char* p = s.room < 16 ? at : s.text; if (s.room >= 16 && IsBadReadPtr(p, s.size)) return {};
+  return std::string(p, s.size);
+}
+bool give(Task::Kind kind, const std::string& name) { // false: the game does not take orders at this moment
+  char* base = reinterpret_cast<char*>(GetModuleHandleA(nullptr)); char* m = static_cast<char*>(reinterpret_cast<void* (*)()>(base + g_kenshi.manager)()); if (!m || order(m)) return false;
+  GameString s{}; s.size = name.size(); s.room = std::max<size_t>(name.size(), 15); if (name.size() < 16) std::memcpy(s.near_, name.c_str(), name.size() + 1); else s.text = name.c_str();
+  if (kind == Task::Save) reinterpret_cast<void (*)(void*, const GameString*, bool)>(base + g_kenshi.save)(m, &s, false); else reinterpret_cast<void (*)(void*, const GameString*)>(base + (kind == Task::New ? g_kenshi.newGame : g_kenshi.load))(m, &s);
+  return order(m) == (kind == Task::New ? 4 : kind == Task::Load ? 2 : 1);
+}
+
+// Runs on the thread where the game reads the keyboard: the same place where Kenshi itself handles the quick-save key.
+void gameTick() {
+  if (!g_located) return;
+  std::unique_lock<std::mutex> l(g_gameLock, std::try_to_lock); if (!l) return;
+  char* base = reinterpret_cast<char*>(GetModuleHandleA(nullptr)); auto at = [base](uint32_t where) { char* p; std::memcpy(&p, base + where, sizeof p); return p; };
+  const auto now = Clock::now(); const bool menu = at(g_kenshi.title) != nullptr, wasMenu = g_game.menu; g_game.menu = menu; g_game.editing = at(g_kenshi.editor) != nullptr; bool close = false;
+  if (menu && g_savePaths.size() < 4) { char* m = static_cast<char*>(reinterpret_cast<void* (*)()>(base + g_kenshi.manager)()); if (m) { for (int f : {0x50, 0x78}) { const std::string p = gameString(m + f); g_savePaths.push_back(p); say("saved games in: %s", p.c_str()); } while (g_savePaths.size() < 4) g_savePaths.push_back(""); } }
+  if (g_game.entering && !menu) { g_game.entering = false; close = true; g_saveDue = now + std::chrono::seconds(FIRST_SAVE); say("in the world as %s", g_playing.c_str()); }
+  else if (!g_game.entering && menu && !wasMenu) { g_playing.clear(); g_game.character.clear(); g_task = {}; } // back in the main menu
+  if (g_game.entering && now - g_enteredAt > std::chrono::seconds(g_task.kind == Task::None ? 60 : 8)) { say("the game did not take the order"); g_game.entering = false; g_game.stuck = true; g_task = {}; g_playing.clear(); }
+
+  if (!menu && !g_playing.empty() && !g_game.editing) {
+    char* zones = at(g_kenshi.zones); int phase = 1; if (zones) std::memcpy(&phase, zones + g_kenshi.loading, 4);
+    if (g_task.kind == Task::None && now >= g_saveDue) g_task = {Task::Save, g_playing, now};
+    if (g_task.kind == Task::Save && phase) { l.unlock(); if (close) setOpen(false); return; } // land is still loading
+  } else if (!menu) g_saveDue = std::max(g_saveDue, now + std::chrono::seconds(FIRST_SAVE)); // never right after the character editor
+  if (g_task.kind != Task::None && give(g_task.kind, g_task.name)) {
+    say("%s %s", g_task.kind == Task::New ? "new game" : g_task.kind == Task::Load ? "loading" : "saving", g_task.name.c_str());
+    if (g_task.kind == Task::Save) { g_savedAt = now; g_game.savedAgo = 0; g_saveDue = now + std::chrono::seconds(SAVE_EVERY); }
+    g_task = {};
+  } else if (g_task.kind == Task::Save && now - g_task.since > std::chrono::seconds(30)) { say("could not save now"); g_task = {}; g_saveDue = now + std::chrono::seconds(60); }
+  l.unlock(); if (close) setOpen(false);
+}
+Game gameNow() { std::lock_guard<std::mutex> l(g_gameLock); Game g = g_game; g.can = g_located; if (g.savedAgo >= 0) g.savedAgo = int(std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - g_savedAt).count()); return g; }
+
+bool hasSave(const std::string& name) {
+  if (!plainSave(name)) return false;
+  std::vector<std::string> in{"save"}; char p[MAX_PATH]; if (SUCCEEDED(SHGetFolderPathA(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, p))) in.push_back(std::string(p) + "\\kenshi\\save"); { std::lock_guard<std::mutex> l(g_gameLock); for (const std::string& q : g_savePaths) if (!q.empty()) in.push_back(q); }
+  for (std::string q : in) { if (q.back() != '\\' && q.back() != '/') q += '\\'; if (GetFileAttributesA((q + name + "\\quick.save").c_str()) != INVALID_FILE_ATTRIBUTES) return true; }
+  return false;
+}
+bool spanish();
+void enter(const Character& c, bool made) { // the server agreed: into the world
+  const bool load = !made && hasSave(c.save), es = spanish(); std::lock_guard<std::mutex> l(g_gameLock); g_game.character = c.name; g_game.savedAgo = -1; g_playing = c.save; g_enteredAt = Clock::now();
+  g_game.start = load ? std::string(es ? "CARGAR PARTIDA  >  " : "LOAD GAME  >  ") + c.save : std::string(es ? "NUEVA PARTIDA  >  Multiplayer      (guárdala como " : "NEW GAME  >  Multiplayer      (save it as ") + c.save + ")";
+  if (!g_located) { g_game.stuck = true; return; }
+  g_game.stuck = false; g_game.entering = true; g_task = {load ? Task::Load : Task::New, load ? c.save : START, g_enteredAt};
+}
+void locate() {
+  const uint8_t* b = reinterpret_cast<const uint8_t*>(GetModuleHandleA(nullptr)); const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(b); const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(b + dos->e_lfanew);
+  g_kenshi = Locator(b, nt->OptionalHeader.SizeOfImage).find();
+  if (g_kenshi.missing.empty()) { say("games: new %x load %x save %x", g_kenshi.newGame, g_kenshi.load, g_kenshi.save); g_located = true; } else say("games: cannot start them in this build of Kenshi (no %s)", g_kenshi.missing.c_str());
+}
 
 // ── drawing thread ──
 std::string slurp(const std::string& p, size_t most = 1 << 20) { std::ifstream f(p, std::ios::binary); std::string s; if (!f) return s; s.resize(most); f.read(&s[0], std::streamsize(most)); s.resize(size_t(f.gcount())); return s; }
@@ -64,22 +136,25 @@ bool spanish() {
 
 void drawLoop() {
   static Font regular, bold; if (!regular.load(font_regular) || !bold.load(font_bold)) { say("fonts failed"); return; }
-  Canvas c; c.regular = &regular; c.bold = &bold; Ui ui; ui.t.es = spanish(); say("language: %s", ui.t.es ? "es" : "en"); int lastAge = -2, lastW = 0, lastH = 0;
+  Canvas c; c.regular = &regular; c.bold = &bold; Ui ui; ui.t.es = spanish(); say("language: %s", ui.t.es ? "es" : "en"); int lastAge = -2, lastW = 0, lastH = 0, lobbyNo = 0;
   for (;;) {
-    std::deque<Input> in; std::shared_ptr<World> fresh; Net net; std::string player; bool dirty;
+    std::deque<Input> in; std::shared_ptr<World> fresh; Net net; std::string player; bool dirty, news; Lobby lobby;
     {
       std::unique_lock<std::mutex> l(g_lock); g_wake.wait_for(l, std::chrono::milliseconds(g_open ? 250 : 2000), [] { return g_dirty || !g_input.empty() || (g_fresh && g_open); });
-      in.swap(g_input); if (g_open) fresh.swap(g_fresh); dirty = g_dirty; g_dirty = false; net = g_net; player = g_player; net.age = net.status ? int(std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - g_netAt).count()) : -1;
+      in.swap(g_input); if (g_open) fresh.swap(g_fresh); dirty = g_dirty; g_dirty = false; news = lobbyNo != g_lobbyNo; if (news) { lobbyNo = g_lobbyNo; lobby = g_lobby; } net = g_net; player = g_player; net.age = net.status ? int(std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - g_netAt).count()) : -1;
     }
     try {
+      if (news) { for (Character& q : lobby.characters) q.saved = hasSave(q.save); ui.setLobby(lobby); } // also before the first picture
       const int w = g_w, h = g_h; if (w < 200 || h < 150) continue;
-      ui.resize(w, h); ui.player = player; if (fresh) ui.setWorld(std::move(*fresh)); ui.setNet(net); Action act = Action::None;
+      ui.resize(w, h); ui.player = player; if (fresh) ui.setWorld(std::move(*fresh)); ui.setNet(net); ui.setGame(gameNow()); if (g_showPlay.exchange(false)) ui.show(2); Action act = Action::None;
       for (const Input& i : in) {
-        switch (i.kind) { case Input::Move: ui.move(i.x, i.y); break; case Input::Press: act = ui.press(i.x, i.y); break; case Input::Release: ui.release(); break; case Input::Wheel: ui.wheel(i.x, i.y, i.v); break; case Input::KeyDown: act = ui.key(Key(i.v)); break; }
+        switch (i.kind) { case Input::Move: ui.move(i.x, i.y); break; case Input::Press: act = ui.press(i.x, i.y); break; case Input::Release: ui.release(); break; case Input::Wheel: ui.wheel(i.x, i.y, i.v); break; case Input::KeyDown: act = ui.key(Key(i.v)); break; case Input::Char: ui.type(uint32_t(i.v)); break; }
+        if (act == Action::Play) { { std::lock_guard<std::mutex> l(g_lock); g_order = ui.order; g_lobby.busy = true; } poll(); act = Action::None; }
+        if (act == Action::Save) { std::lock_guard<std::mutex> l(g_gameLock); if (!g_playing.empty()) g_saveDue = Clock::now(); act = Action::None; }
         if (act != Action::None) break;
       }
       if (act == Action::Multiplayer) g_multiplayer = true;
-      if (act != Action::None) { setOpen(false); if (HWND x = g_hwnd) PostMessageA(x, WM_NULL, 0, 0); continue; }
+      if (act != Action::None) { { std::lock_guard<std::mutex> l(g_gameLock); g_game.stuck = false; } setOpen(false); if (HWND x = g_hwnd) PostMessageA(x, WM_NULL, 0, 0); continue; }
       if (!g_open || (in.empty() && !fresh && !dirty && net.age == lastAge && w == lastW && h == lastH)) continue;
       ui.draw(c); lastAge = net.age; lastW = w; lastH = h;
       std::lock_guard<std::mutex> l(g_frameLock); g_frame = c.px; g_fw = c.w; g_fh = c.h; g_frameNo++;
@@ -99,7 +174,7 @@ void findServer(std::string& host, std::string& port, std::string& player) {
 }
 
 struct Reply { int status = 0; std::string body, tag, error; };
-Reply httpGet(const std::string& host, const std::string& port, const std::string& path, const std::string& tag) {
+Reply http(const std::string& host, const std::string& port, const std::string& path, const std::string& headers, const std::string* body = nullptr) {
   Reply r; addrinfo hint{}, *list = nullptr; hint.ai_family = AF_UNSPEC; hint.ai_socktype = SOCK_STREAM; if (getaddrinfo(host.c_str(), port.c_str(), &hint, &list) || !list) { r.error = "unknown server " + host; return r; }
   SOCKET s = INVALID_SOCKET; for (addrinfo* a = list; a && s == INVALID_SOCKET; a = a->ai_next) {
     s = socket(a->ai_family, a->ai_socktype, a->ai_protocol); if (s == INVALID_SOCKET) continue;
@@ -108,7 +183,7 @@ Reply httpGet(const std::string& host, const std::string& port, const std::strin
     nb = 0; ioctlsocket(s, FIONBIO, &nb); DWORD ms = 5000; setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<char*>(&ms), sizeof ms); setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<char*>(&ms), sizeof ms);
   }
   freeaddrinfo(list); if (s == INVALID_SOCKET) { r.error = "no answer from " + host + ":" + port; return r; }
-  const std::string q = "GET " + path + " HTTP/1.0\r\nHost: " + host + "\r\nUser-Agent: KenshiAoW\r\n" + (tag.empty() ? "" : "If-None-Match: " + tag + "\r\n") + "Connection: close\r\n\r\n"; send(s, q.c_str(), int(q.size()), 0);
+  const std::string q = (body ? "POST " : "GET ") + path + " HTTP/1.0\r\nHost: " + host + "\r\nUser-Agent: KenshiAoW\r\n" + headers + (body ? "Content-Type: application/json\r\nContent-Length: " + std::to_string(body->size()) + "\r\n" : "") + "Connection: close\r\n\r\n" + (body ? *body : ""); send(s, q.c_str(), int(q.size()), 0);
   std::string d; char b[16384]; int n; const auto until = Clock::now() + std::chrono::seconds(15); while ((n = recv(s, b, sizeof b, 0)) > 0 && d.size() < (8u << 20) && Clock::now() < until) d.append(b, size_t(n)); closesocket(s);
   const size_t e = d.find("\r\n\r\n"); if (n != 0 || e == std::string::npos || d.compare(0, 5, "HTTP/") || std::sscanf(d.c_str(), "HTTP/%*d.%*d %d", &r.status) != 1) { r.status = 0; r.error = "broken answer from " + host + ":" + port; return r; }
   std::string head = d.substr(0, e + 2); for (char& c : head) if (c >= 'A' && c <= 'Z') c = char(c + 32);
@@ -116,19 +191,56 @@ Reply httpGet(const std::string& host, const std::string& port, const std::strin
   r.body = d.substr(e + 4); return r;
 }
 
+// The player's key for this server. The first key that plays under a name owns it, so nobody else can take the characters.
+std::string keyFor(const std::string& server) {
+  static std::map<std::string, std::string> known; std::string& k = known[server]; if (!k.empty()) return k;
+  std::string file = server; for (char& c : file) if (!std::isalnum(static_cast<unsigned char>(c)) && c != '.' && c != '-') c = '_';
+  file = appData() + "aow-" + file + ".key"; k = slurp(file, 64); if (k.size() == 64 && k.find_first_not_of("0123456789abcdef") == std::string::npos) return k;
+  uint8_t r[32]; k.clear(); if (BCryptGenRandom(nullptr, r, sizeof r, BCRYPT_USE_SYSTEM_PREFERRED_RNG)) { say("no random numbers"); return k; }
+  for (uint8_t v : r) { k += "0123456789abcdef"[v >> 4]; k += "0123456789abcdef"[v & 15]; }
+  CreateDirectoryA(appData().c_str(), nullptr); std::ofstream o(file, std::ios::binary); o << k; o.close(); if (!o) say("cannot write %s", file.c_str()); return k;
+}
+std::string asQuery(const std::string& s) { std::string o; char b[4]; for (unsigned char c : s) if (std::isalnum(c)) o += char(c); else { std::snprintf(b, sizeof b, "%%%02X", c); o += b; } return o; }
+void refusal(const Reply& r, Lobby& l) {
+  const auto j = nlohmann::json::parse(r.body, nullptr, false); l.code = detail::str(j, "code"); l.error = detail::str(j, "error");
+  if (l.error.empty() || r.status == 404) l.error = r.error.empty() ? "the server said " + std::to_string(r.status) + (r.status == 404 && l.code.empty() ? " (is it up to date?)" : "") : r.error;
+}
+
+// What the player asked for, then who the player is. Opens the Play tab when the player has just joined a server.
+void lobbyStep(const std::string& host, const std::string& port, const std::string& player) {
+  static bool prompted = false; static std::string last; static Clock::time_point told; std::string ask; { std::lock_guard<std::mutex> l(g_lock); ask.swap(g_order); }
+  std::string name; for (char c : player) if (c >= 32 && c < 127) name += c; // as the game server cleans it
+  const std::string key = keyFor(host + ":" + port), auth = "Authorization: Bearer " + key + "\r\n"; Lobby now; bool went = false;
+  if (!ask.empty()) {
+    auto j = nlohmann::json::parse(ask); j["name"] = name; const std::string body = j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace); const Reply r = http(host, port, "/v1/play", auth, &body);
+    if (r.status == 200) { const auto d = nlohmann::json::parse(r.body); const Character c = parseCharacter(detail::at(d, "character")); if (c.id < 0) throw std::runtime_error("bad character"); say("the server agreed: %s", c.save.c_str()); enter(c, detail::at(d, "created") == true); went = true; } else { refusal(r, now); say("refused: %s", now.error.c_str()); }
+  }
+  const std::string code = now.code, error = now.error; const Reply r = http(host, port, "/v1/me?name=" + asQuery(name), auth); if (r.status == 200) now = parseLobby(r.body); else refusal(r, now);
+  if (!error.empty()) { now.code = code; now.error = error; }
+  std::string sig = now.code + "|" + now.error + "|" + std::to_string(now.online) + std::to_string(now.character); for (const Character& c : now.characters) sig += "|" + c.name + c.faction + c.rank;
+  if (sig != last || !ask.empty() || Clock::now() - told > std::chrono::seconds(60)) { last = sig; told = Clock::now(); { std::lock_guard<std::mutex> l(g_lock); now.busy = !g_order.empty(); g_lobby = now; g_lobbyNo++; g_dirty = true; } g_wake.notify_one(); }
+  const Game g = gameNow(); if (!now.online || (g_located && !g.menu)) prompted = false;
+  if (now.online && !went && !prompted && g_hwnd && (g.menu || !g_located) && !g.entering) { prompted = true; say("connected as %s: pick a character", name.c_str()); g_showPlay = true; g_place = true; setOpen(true); }
+}
+
 void netLoop() {
   WSADATA wd; if (WSAStartup(MAKEWORD(2, 2), &wd)) { say("no network"); return; }
-  std::string tag, tagFor, last;
+  std::string tag, tagFor, last, trouble; Clock::time_point mapAt{};
   for (;;) {
     std::string host, port, player, note; Net n; std::shared_ptr<World> w; bool same = false;
+    const bool menu = gameNow().menu; auto wait = [menu] { std::unique_lock<std::mutex> l(g_pollLock); g_poll.wait_for(l, std::chrono::seconds(g_open ? 2 : menu ? 3 : 20), [] { return g_pollNow; }); g_pollNow = false; };
+    try { findServer(host, port, player); if (!player.empty()) lobbyStep(host, port, player); trouble.clear(); }
+    catch (const std::exception& e) { if (trouble != e.what()) say("player data: %s", (trouble = e.what()).c_str()); std::lock_guard<std::mutex> l(g_lock); g_lobby = {}; g_lobby.error = trouble; g_lobbyNo++; g_dirty = true; }
+    if (!g_open && Clock::now() - mapAt < std::chrono::seconds(20)) { wait(); continue; }
+    mapAt = Clock::now();
     try {
       findServer(host, port, player); n.server = host + ":" + port; if (n.server != tagFor) { tag.clear(); tagFor = n.server; }
-      const auto t0 = Clock::now(); Reply r = httpGet(host, port, "/v1/map", tag); n.ms = int(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count()); n.status = r.status; n.bytes = r.body.size(); n.error = r.error;
+      const auto t0 = Clock::now(); Reply r = http(host, port, "/v1/map", tag.empty() ? "" : "If-None-Match: " + tag + "\r\n"); n.ms = int(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count()); n.status = r.status; n.bytes = r.body.size(); n.error = r.error;
       if (r.status == 200) { w = std::make_shared<World>(parseWorld(r.body)); tag = r.tag; n.ok = true; } else if (r.status == 304) n.ok = same = true; else if (n.error.empty()) n.error = "server said " + std::to_string(r.status);
     } catch (const std::exception& e) { n.ok = false; n.error = std::string("bad map data: ") + e.what(); tag.clear(); }
     note = n.ok ? "map from " + n.server : n.error; if (note != last) { say("%s", note.c_str()); last = note; }
     { std::lock_guard<std::mutex> l(g_lock); if (w) g_fresh = std::move(w); if (same) n.bytes = g_net.bytes; g_net = n; if (n.ok) g_netAt = Clock::now(); if (!player.empty()) g_player = player; g_dirty = true; } g_wake.notify_one();
-    std::unique_lock<std::mutex> l(g_pollLock); g_poll.wait_for(l, std::chrono::seconds(g_open ? 2 : 20));
+    wait();
   }
 }
 
@@ -152,7 +264,8 @@ thread_local int t_depth = 0; struct Depth { Depth() { t_depth++; } ~Depth() { t
 bool g_heldBack[2][256]; // presses the game did not see: it must not see their release either
 
 HRESULT WINAPI myGetData(IDirectInputDevice8A* d, DWORD size, DIDEVICEOBJECTDATA* out, DWORD* count, DWORD flags) {
-  const Table* t = tableOf(d); if (!t) return DIERR_GENERIC; Depth depth; const HRESULT hr = t->data(d, size, out, count, flags); if (t_depth > 1 || FAILED(hr) || !out || !count || (flags & DIGDD_PEEK) || size < sizeof(DIDEVICEOBJECTDATA) - sizeof(UINT_PTR)) return hr;
+  const Table* t = tableOf(d); if (!t) return DIERR_GENERIC; Depth depth; if (t_depth == 1 && kindOf(d) == DI8DEVTYPE_KEYBOARD) gameTick();
+  const HRESULT hr = t->data(d, size, out, count, flags); if (t_depth > 1 || FAILED(hr) || !out || !count || (flags & DIGDD_PEEK) || size < sizeof(DIDEVICEOBJECTDATA) - sizeof(UINT_PTR)) return hr;
   const int kind = kindOf(d); if (kind != DI8DEVTYPE_KEYBOARD && kind != DI8DEVTYPE_MOUSE) return hr;
   const bool key = kind == DI8DEVTYPE_KEYBOARD, open = shutOut(); char* base = reinterpret_cast<char*>(out); DWORD keep = 0;
   for (DWORD i = 0; i < *count; i++) {
@@ -185,7 +298,7 @@ void hookInput() {
 }
 
 // ── the game window ──
-WNDPROC g_oldProc = nullptr; std::atomic<bool> g_place{false}; // put the pointer where the mouse already is
+WNDPROC g_oldProc = nullptr;
 void toFrame(HWND h, int x, int y, int& ox, int& oy) { RECT r; GetClientRect(h, &r); ox = r.right > 0 ? x * g_w / r.right : x; oy = r.bottom > 0 ? y * g_h / r.bottom : y; } // window pixels to picture pixels
 LRESULT CALLBACK myProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   const bool repeat = l & 0x40000000;
@@ -199,11 +312,12 @@ LRESULT CALLBACK myProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: toFrame(h, GET_X_LPARAM(l), GET_Y_LPARAM(l), x, y); g_mx = x; g_my = y; post({Input::Press, x, y, 0}); return 0;
     case WM_LBUTTONUP: post({Input::Release, 0, 0, 0}); return 0;
     case WM_MOUSEWHEEL: { POINT p{GET_X_LPARAM(l), GET_Y_LPARAM(l)}; ScreenToClient(h, &p); toFrame(h, p.x, p.y, x, y); const int d = GET_WHEEL_DELTA_WPARAM(w); post({Input::Wheel, x, y, d / WHEEL_DELTA ? d / WHEEL_DELTA : d > 0 ? 1 : -1}); return 0; }
-    case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_XBUTTONDOWN: case WM_XBUTTONUP: case WM_CHAR: case WM_KEYUP: return 0;
+    case WM_RBUTTONDOWN: case WM_RBUTTONUP: case WM_MBUTTONDOWN: case WM_MBUTTONUP: case WM_XBUTTONDOWN: case WM_XBUTTONUP: case WM_KEYUP: return 0;
+    case WM_CHAR: { const char a = char(w); wchar_t u = 0; if (w < 256 && MultiByteToWideChar(CP_ACP, 0, &a, 1, &u, 1) == 1 && u >= 32) post({Input::Char, 0, 0, int(u)}); return 0; }
     case WM_KEYDOWN: {
       int k = -1; switch (w) { case VK_UP: k = int(Key::Up); break; case VK_DOWN: k = int(Key::Down); break; case VK_LEFT: k = int(Key::Left); break; case VK_RIGHT: k = int(Key::Right); break; case VK_ADD: case VK_OEM_PLUS: k = int(Key::In); break; case VK_SUBTRACT: case VK_OEM_MINUS: k = int(Key::Out); break;
-        case 'F': k = int(Key::Fit); break; case 'T': k = int(Key::Territory); break; case 'J': k = int(Key::Next); break; case 'K': k = int(Key::Prev); break; case VK_TAB: k = int(Key::Tab); break; case VK_ESCAPE: k = int(Key::Escape); break; }
-      if (k >= 0 && (!repeat || k <= int(Key::Out) || k == int(Key::Next) || k == int(Key::Prev))) post({Input::KeyDown, 0, 0, k});
+        case 'F': k = int(Key::Fit); break; case 'T': k = int(Key::Territory); break; case 'J': k = int(Key::Next); break; case 'K': k = int(Key::Prev); break; case VK_TAB: k = int(Key::Tab); break; case VK_ESCAPE: k = int(Key::Escape); break; case VK_BACK: k = int(Key::Back); break; case VK_RETURN: k = int(Key::Enter); break; }
+      if (k >= 0 && (!repeat || k <= int(Key::Out) || k == int(Key::Next) || k == int(Key::Prev) || k == int(Key::Back))) post({Input::KeyDown, 0, 0, k});
       return 0;
     }
     case WM_KILLFOCUS: post({Input::Release, 0, 0, 0}); break;
@@ -285,7 +399,7 @@ extern "C" __declspec(dllexport) void dllStartPlugin() {
   static bool started = false; if (started) return; started = true;
   char p[MAX_PATH] = {}; HMODULE me = nullptr; GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCSTR>(&dllStartPlugin), &me); GetModuleFileNameA(me, p, MAX_PATH); g_dir = p; g_dir = g_dir.substr(0, g_dir.find_last_of("\\/") + 1);
   say("Art of War Battle Map"); if (!hookScreen()) return; // without a screen hook the game keeps its own F1
-  hookInput(); std::thread(drawLoop).detach(); std::thread(netLoop).detach();
+  hookInput(); std::thread(locate).detach(); std::thread(drawLoop).detach(); std::thread(netLoop).detach();
 }
 extern "C" __declspec(dllexport) void dllStopPlugin() { g_open = false; }
 BOOL WINAPI DllMain(HINSTANCE, DWORD, LPVOID) { return TRUE; }

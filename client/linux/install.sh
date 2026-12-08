@@ -42,6 +42,7 @@ if [ "$action" = install ]; then
   echo "Installed in: $kenshi"
   echo "Originals saved in: $backup"
   echo "In the game: F1 opens the Battle Map, F6 opens Kenshi's tutorial."
+  echo "To play: in the main menu press F1, Multiplayer, JOIN GAME. Once connected you choose a character and a nation."
 else
   remove_line "$kenshi/Plugins_x64.cfg" "Plugin=KenshiMP.Core"
   remove_line "$kenshi/Plugins_x64.cfg" "Plugin=KenshiAoW"

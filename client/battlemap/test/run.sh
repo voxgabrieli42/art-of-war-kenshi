@@ -1,19 +1,26 @@
 #!/usr/bin/env bash
 # Run the real plugin in a stand-in game under Wine, press keys and click, and check what the game and the player see.
-# Usage: test/run.sh [screenshot folder]       (needs wine64, xvfb, xdotool, imagemagick, node)
+# Usage: [ONLY=join] test/run.sh [screenshot folder]       (needs wine64, xvfb, xdotool, imagemagick, node)
 set -euo pipefail
 cd "$(dirname "$0")/.."; make all build/host.exe > /dev/null
-out=${1:-$PWD/build/shots}; mkdir -p "$out"; w=$(mktemp -d); port=47043; pids=()
+out=${1:-$PWD/build/shots}; mkdir -p "$out"; w=$(mktemp -d); port=4093; pids=()
 cleanup() { kill "${pids[@]}" 2>/dev/null || true; WINEPREFIX="$w/prefix" wineserver -k 2>/dev/null || true; wait 2>/dev/null || true; rm -rf "$w"; }
 trap cleanup EXIT
 export WINEPREFIX="$w/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" DISPLAY=:97
 Xvfb :97 -screen 0 1600x900x24 +extension GLX > /dev/null 2>&1 & pids+=($!)
 cat > "$w/serve.mjs" <<EOF
+import fs from 'node:fs';
 import { createWorld, run, step } from '$PWD/../../strategic-server/src/sim.js';
 import { startMapServer } from '$PWD/../../strategic-server/src/mapapi.js';
-const w = run(createWorld({ seed: 4, startFactions: 6, bots: 12 }), 700); setInterval(() => step(w), 3000);
-w.accounts.set('kmp:Tester', { uid: 'kmp:Tester', name: 'Tester', online: true, faction: [...w.factions.keys()][3] });
-startMapServer({ getWorld: () => w, port: $port });
+import { Bridge, PROTOCOL, proofFor } from '$PWD/../../strategic-server/src/bridge.js';
+import { Players, ensureSeason } from '$PWD/../../strategic-server/src/players.js';
+const w = run(createWorld({ seed: 4, startFactions: 6, bots: 12 }), 700), key = 'ab'.repeat(32), sent = []; ensureSeason(w); setInterval(() => step(w), 3000);
+const bridge = new Bridge({ getWorld: () => w, key }), s = bridge.connect({ send: (m) => sent.push(m), close() {} }); bridge.receive(s, { t: 'auth', v: PROTOCOL, id: 'g', proof: proofFor(key, sent[0].nonce, 'g') });
+let on = false; setInterval(() => { // the player is connected while the file "online" exists
+  bridge.receive(s, { t: 'ping' }); const now = fs.existsSync('$w/online'); if (now === on) return;
+  on = now; bridge.receive(s, on ? { t: 'player_join', uid: 'kmp:Tester', name: 'Tester', x: 0, z: 0 } : { t: 'player_leave', uid: 'kmp:Tester' });
+}, 200);
+startMapServer({ getWorld: () => w, players: new Players({ getWorld: () => w, bridge }), port: $port });
 EOF
 node "$w/serve.mjs" & pids+=($!)
 wineboot -i > /dev/null 2>&1; mkdir "$w/game"; cp build/KenshiAoW.dll build/host.exe "$w/game/"; printf 'language=es\r\n' > "$w/game/settings.cfg"; printf 'server=127.0.0.1:%s\r\n' "$port" > "$w/game/KenshiAoW.cfg"
@@ -29,7 +36,8 @@ pixel() { import -window root "$w/p.png" 2>/dev/null; convert "$w/p.png" -format
 colour() { local p; p=$(pixel "$2" "$3"); if [ "$(awk -F, -v w="$4" 'function d(x){return x<0?-x:x}{split(w,q,",");print (d($1-q[1])<5&&d($2-q[2])<5&&d($3-q[3])<5)}' <<< "$p")" = "$5" ]; then ok "$1"; else bad "$1 (pixel $2,$3 is $p)"; fi; }
 game="140,107,63"; panel="21,28,36"
 
-for format in rgba bgra rgb10; do
+formats="rgba bgra rgb10"; [ "${ONLY:-}" = join ] && formats=""
+for format in $formats; do
   echo "== $format"; : > "$log"
   arg=$format; [ "$format" = rgba ] && arg=""
   (cd "$w/game" && exec wine host.exe KenshiAoW.dll 45 $arg >> out.txt 2>/dev/null) & host=$!; pids+=($host)
@@ -44,10 +52,29 @@ for format in rgba bgra rgb10; do
     mark; xdotool keydown w; sleep 0.3; xdotool key F1; sleep 1; xdotool keyup w; sleep 0.5; hasnt "a key held back stays held back" "game key 17"; colour "F1 closes the map" 800 5 "$game" 1
     mark; xdotool keydown s; sleep 0.3; xdotool key F1; sleep 0.8; xdotool keyup s; sleep 0.5; has "a key pressed before the map opened is released for the game" "game key 31 0"
     mark; xdotool key Escape; sleep 1; hasnt "Escape is not passed on" "game key 1 "; colour "Escape closes the map" 800 5 "$game" 1
-    xdotool key F1; sleep 1.5; mark; xdotool mousemove 545 24; sleep 0.3; xdotool click 1; sleep 1; has "the Multiplayer tab opens KenshiMP's menu" "KMP menu"; colour "and closes the map" 800 5 "$game" 1
+    xdotool key F1; sleep 1.5; mark; xdotool mousemove 610 24; sleep 0.3; xdotool click 1; sleep 1; has "the Multiplayer tab opens KenshiMP's menu" "KMP menu"; colour "and closes the map" 800 5 "$game" 1
     mark; xdotool mousemove 500 500 click 1; sleep 0.5; has "afterwards the game gets its clicks back" "game button 0 1"
   fi
   kill "$host" 2>/dev/null || true; wineserver -k 2>/dev/null || true; wait "$host" 2>/dev/null || true
 done
-echo "== plugin log"; tr -d '\r' < "$w/game/KenshiAoW.log"
+
+me() { curl -s -H "Authorization: Bearer $(cat "$app"/KenshiMP/aow-*.key)" "http://127.0.0.1:$port/v1/me?name=Tester"; }
+until_() { for _ in $(seq "$3"); do if news | grep -qE -- "$2"; then ok "$1"; return; fi; sleep 0.5; done; bad "$1 (wanted '$2', got: $(news | tr '\n' ';'))"; }
+start() { : > "$log"; (cd "$w/game" && exec wine host.exe KenshiAoW.dll "$1" >> out.txt 2>/dev/null) & host=$!; pids+=($host); for _ in $(seq 100); do grep -q running "$log" && break; sleep 0.3; done; sleep 5; }
+halt() { echo "-- plugin log"; tr -d '\r' < "$w/game/KenshiAoW.log"; kill "$host" 2>/dev/null || true; wineserver -k 2>/dev/null || true; wait "$host" 2>/dev/null || true; }
+
+echo "== joining with a new character"; start 120; mark; colour "offline: nothing opens by itself" 800 5 "$game" 1
+touch "$w/online"; for _ in $(seq 20); do [ "$(pixel 800 5)" = "$panel" ] && break; sleep 0.5; done; colour "once connected, the Play screen opens by itself" 800 5 "$panel" 1; sleep 2; import -window root "$out/join-1-characters.png"
+xdotool mousemove 1100 197 click 1; sleep 0.5; xdotool type --delay 60 "Zhao Yun FTJK"; sleep 0.5; xdotool key BackSpace BackSpace BackSpace BackSpace BackSpace; sleep 0.8; import -window root "$out/join-2-name.png"
+hasnt "the game sees nothing of the typing" "game|KMP"; xdotool key Return; sleep 1.5; import -window root "$out/join-3-nation.png"
+xdotool mousemove 1100 328 click 1; sleep 0.4; xdotool type --delay 60 "Shu Han"; sleep 0.8; import -window root "$out/join-4-found.png"; mark; xdotool key Return
+until_ "the game starts the Multiplayer start" "^NEW GAME 21-kenshi-online.mod$" 20; sleep 2.5; colour "and the screen closes to show the world" 800 5 "$game" 1
+if me | grep -q '"name":"Zhao Yun".*"faction":{"id":[0-9]*,"name":"Shu Han"},"rank":"ruler"'; then ok "the server has Zhao Yun, ruler of Shu Han"; else bad "the server has Zhao Yun, ruler of Shu Han ($(me))"; fi
+sleep 4; xdotool key F1; sleep 2; import -window root "$out/join-5-playing.png"; mark; xdotool mousemove 800 543 click 1
+until_ "Save now saves under the character's own name" "^SAVE AoW-[0-9a-f]{6}-[0-9]+-Zhao-Yun$" 16; halt
+save=$(tr -d '\r' < "$log" | sed -n 's/^SAVE //p' | head -1)
+
+echo "== coming back with the same character"; rm -f "$w/online"; sleep 1; touch "$w/online"; start 140; for _ in $(seq 20); do [ "$(pixel 800 5)" = "$panel" ] && break; sleep 0.5; done; sleep 2; import -window root "$out/join-6-back.png"
+mark; xdotool mousemove 500 160 click 1; until_ "the saved game is loaded" "^LOAD $save$" 20; hasnt "and no new one is started" "NEW GAME"
+mark; until_ "it saves by itself after a minute" "^SAVE $save$" 150; halt
 [ "$fails" = 0 ] && echo "all good; screenshots in $out" || { echo "$fails failed"; exit 1; }

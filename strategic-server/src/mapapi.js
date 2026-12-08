@@ -1,4 +1,4 @@
-// The public live-map API: read-only, no controls and no secrets. The in-game Battle Map (client/battlemap) reads it.
+// The public live-map API: no controls and no secrets. All of it is read-only except /v1/play, where a player picks a character (players.js). The in-game Battle Map (client/battlemap) reads it.
 // It runs on its own port because the dashboard port has controls and must stay on this machine.
 // Times are strategic days. Positions are map units (0..size); `game` in /v1/map gives the matching Kenshi world bounds.
 import http from 'node:http';
@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import { sitesOf, popOf, rankOf, allied } from './sim.js';
 import { hopCost, armiesOf, seasonOf } from './armies.js';
 import { rulerOf, titleOf } from './hierarchy.js';
+import { BridgeError } from './bridge.js';
 
 const HIDDEN = new Set(['intrigue', 'presence']); // same fog of war as the bridge: spies stay secret
 const ROWS = ['North', 'Central', 'South'], COLS = ['West', '', 'East'];
@@ -46,7 +47,7 @@ export function factionStatus(w) {
       cats: Math.round(f.treasury), routes: routes.length, tradeVolume: Math.round(routes.reduce((a, r) => a + r.volume, 0)),
       allies, wars, vassals, lord,
       influence: Math.max(0, 3 * allies.length + 4 * vassals.length + routes.length - (lord != null ? 3 : 0)),
-      cohesion: Math.round(f.cohesion), capital: f.capital ?? null,
+      cohesion: Math.round(f.cohesion), capital: f.capital ?? null, open: !!f.ai, // open: takes in players who ask
     };
   });
   const best = Object.fromEntries(Object.entries(PARTS).map(([k, v]) => [k, Math.max(0, ...rows.map(v))]));
@@ -134,7 +135,10 @@ export function query(w, pathname, q, opts = {}) {
 
 const PER_MINUTE = 240, MAX_STREAMS = 32;
 
-export function startMapServer({ getWorld, getOptions = () => ({}), host = '127.0.0.1', port = 4043, now = Date.now } = {}) {
+// What a refused request means in HTTP terms; anything else is a 409: the world does not allow it right now.
+const STATUS = { bad_key: 401, name_owned: 403, bad_name: 400, bad_request: 400, bad_choice: 400, no_character: 404, no_such_faction: 404 };
+
+export function startMapServer({ getWorld, getOptions = () => ({}), players = null, host = '127.0.0.1', port = 4043, now = Date.now } = {}) {
   const hits = new Map(), streams = new Set();
   let cache = { world: null, body: '' };
   const send = (res, code, body, extra) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...extra }); res.end(typeof body === 'string' ? body : JSON.stringify(body)); };
@@ -150,9 +154,29 @@ export function startMapServer({ getWorld, getOptions = () => ({}), host = '127.
     h.n++;
     const limit = { 'x-ratelimit-limit': PER_MINUTE, 'x-ratelimit-remaining': Math.max(0, PER_MINUTE - h.n), 'x-ratelimit-reset': Math.ceil((h.start + 60000) / 1000) };
     if (h.n > PER_MINUTE) return send(res, 429, { error: 'too many requests' }, { ...limit, 'retry-after': Math.ceil((h.start + 60000 - t) / 1000) });
+    const refuse = (e) => {
+      if (e instanceof BridgeError) return send(res, STATUS[e.code] ?? 409, { error: e.message, code: e.code }, limit);
+      if (e instanceof BadRequest || e.code === 'ERR_INVALID_URL') return send(res, 400, { error: e.message }, limit);
+      console.error('map api:', e); return send(res, 500, { error: 'internal error' }, limit);
+    };
+    const token = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.authorization ?? '')?.[1];
+    if (players && req.method === 'POST' && req.url === '/v1/play') { // the only request that changes anything: a player picks a character and a nation
+      const parts = []; let size = 0;
+      req.on('data', (d) => { size += d.length; if (size <= 4096) parts.push(d); });
+      req.on('end', () => {
+        try {
+          if (size > 4096) throw new BadRequest('too long');
+          let body; try { body = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { throw new BadRequest('bad JSON'); }
+          send(res, 200, players.play(token, body), limit); cache = { world: null, body: '' };
+        } catch (e) { refuse(e); }
+      });
+      return;
+    }
     if (req.method !== 'GET') return send(res, 405, { error: 'read-only' }, { ...limit, allow: 'GET' });
     try {
       const url = new URL(req.url, 'http://map');
+      if (players && url.pathname === '/v1/me') return send(res, 200, players.me(url.searchParams.get('name'), token), limit);
+      if (players && url.pathname === '/v1/season') return send(res, 200, players.season(), limit);
       if (url.pathname === '/v1/stream') {
         if (streams.size >= MAX_STREAMS) return send(res, 503, { error: 'too many streams' }, limit);
         const region = regionArg(url.searchParams), w = getWorld(), c = { res, region, seq: w.seq, world: w };
@@ -167,10 +191,7 @@ export function startMapServer({ getWorld, getOptions = () => ({}), host = '127.
       }
       const out = query(getWorld(), url.pathname, url.searchParams, getOptions());
       return out ? send(res, 200, out, limit) : send(res, 404, { error: 'not found' }, limit);
-    } catch (e) {
-      if (e instanceof BadRequest || e.code === 'ERR_INVALID_URL') return send(res, 400, { error: e.message }, limit);
-      console.error('map api:', e); return send(res, 500, { error: 'internal error' }, limit);
-    }
+    } catch (e) { refuse(e); }
   });
   const pump = setInterval(() => {
     const w = getWorld();

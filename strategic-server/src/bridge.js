@@ -6,7 +6,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { addPlayerFaction, NEWCOMER_DAYS, newcomer, issueOrder, setPlayerOnline, commitCrime, rulerOf, seasonOf, lordOf, atWar, OFFENCES } from './sim.js';
+import { addPlayerFaction, breakaway, NEWCOMER_DAYS, newcomer, issueOrder, setPlayerOnline, commitCrime, rulerOf, seasonOf, lordOf, atWar, OFFENCES } from './sim.js';
 
 export const PROTOCOL = 1;
 export const MAX_LINE = 64 * 1024;
@@ -76,7 +76,7 @@ export function loadOrCreateKey(file) {
 // ───────────── Validation ─────────────
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) < 1e7;
 const isUid = (v) => typeof v === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(v);
-const cleanName = (v, max = 30) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, max) : '');
+export const cleanName = (v, max = 30) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, max) : '');
 export const cleanOrder = (o) => {
   need(o && typeof o === 'object' && typeof o.type === 'string', 'bad_order', 'order.type is required');
   const out = {};
@@ -236,27 +236,14 @@ export class Bridge {
 
       found_faction: (s, m, w) => {
         const a = this.#mine(w, s, m.uid);
-        need(a.faction == null, 'already_member', 'leave your faction first');
         need(isNum(m.x) && isNum(m.z) || a.pos, 'need_position', 'a position is required to found a faction');
-        const p = isNum(m.x) ? { x: m.x, z: m.z } : a.pos;
-        const site = this.#nearestFree(w, p.x, p.z);
-        need(site, 'no_land', 'there is no unclaimed land left to settle');
-        const name = cleanName(m.name, 40) || `${a.name}'s Banner`;
-        need(!w.usedNames.has(name), 'name_taken', 'that faction name is taken');
-        const f = addPlayerFaction(w, { siteId: site.id, name, ruler: a.name });
-        a.faction = f.id; a.member = rulerOf(f).id; a.site = site.id; f.online = true; f.protectedUntil = w.tick + NEWCOMER_DAYS;
+        this.found(w, a, { name: m.name, ruler: this.#heroOf(a), at: isNum(m.x) ? { x: m.x, z: m.z } : a.pos });
         return { player: this.#state(w, a) };
       },
 
       join_faction: (s, m, w) => {
         const a = this.#mine(w, s, m.uid);
-        need(a.faction == null, 'already_member', 'leave your faction first');
-        const f = w.factions.get(m.faction);
-        need(f, 'no_such_faction', 'unknown faction');
-        need(f.ai, 'closed', 'only non-player nations accept recruits this way');
-        const r = issueOrder(w, f.id, { type: 'recruit', name: a.name, kind: 'player' });
-        need(r.ok, 'refused', r.reason);
-        a.faction = f.id; a.member = r.member;
+        this.enlist(w, a, m.faction, this.#heroOf(a));
         return { player: this.#state(w, a) };
       },
 
@@ -281,6 +268,28 @@ export class Bridge {
       },
     };
   }
+
+  // ── membership: used by the messages above and by players.js ──
+  #heroOf(a) { return a.characters?.find((c) => c.id === a.character)?.name ?? a.name; }
+  found(w, a, { name: wanted, ruler, at }) {
+    need(a.faction == null, 'already_member', 'leave your faction first');
+    const name = cleanName(wanted, 40) || `${ruler}'s Banner`;
+    need(!w.usedNames.has(name), 'name_taken', 'that faction name is taken');
+    const m = this.map, site = this.#nearestFree(w, at.x, at.z) ?? breakaway(w, ((at.x - m.minX) / (m.maxX - m.minX)) * w.size, ((at.z - m.minZ) / (m.maxZ - m.minZ)) * w.size);
+    need(site, 'no_land', 'there is no land left to settle');
+    const f = addPlayerFaction(w, { siteId: site.id, name, ruler });
+    a.faction = f.id; a.member = rulerOf(f).id; a.site = site.id; f.online = true; f.protectedUntil = w.tick + NEWCOMER_DAYS;
+  }
+  enlist(w, a, faction, name) {
+    need(a.faction == null, 'already_member', 'leave your faction first');
+    const f = w.factions.get(faction);
+    need(f, 'no_such_faction', 'unknown faction');
+    need(f.ai, 'closed', 'only non-player nations accept recruits this way');
+    const r = issueOrder(w, f.id, { type: 'recruit', name, kind: 'player' });
+    need(r.ok, 'refused', r.reason);
+    a.faction = f.id; a.member = r.member;
+  }
+  swap(w, before, now) { this.#presence(w, before, false); this.#presence(w, now, true); } // the player changed character
 
   // ── helpers ──
   #mine(w, s, uid) {

@@ -215,12 +215,12 @@ Without `AOW_BRIDGE_KEYFILE` the bridge stays off. `AOW_BRIDGE_HOST` defaults to
 
 ### Playing with a real Kenshi client (Linux)
 
-Not yet tried in a real game: the client mod is only verified by its authors on Windows with Kenshi **1.0.68 (Steam)**, not under Proton.
+Tried under Proton: Kenshi starts, connects, and F1 opens the map. Not yet tried in a real game: choosing a character and entering the world from the Play tab.
 
 1. On the server: `cd loadtest && tools/fetch-vendor.sh && make V=aow AOW=1 MAXP=16 && tools/play.sh`.
 2. On the server: `client/linux/pack.sh` creates `~/kenshi-client` (the published KenshiMP 0.3.3 client, hash-checked, plus an installer).
 3. On the gaming PC: copy that folder over and run `bash kenshi-client/install.sh` with Kenshi closed. `install.sh uninstall` undoes it.
-4. In Kenshi: New Game, the **Multiplayer** start, wait about 90 s, then F1, the Multiplayer tab, JOIN GAME, the server's private address, port 27800.
+4. In Kenshi's main menu: F1, the Multiplayer tab, JOIN GAME, the server's private address, port 27800. Once connected, the Play screen opens: pick a character and a nation (`docs/BATTLEMAP.md`).
 5. Press Enter to chat and type `!aow help`.
 
 Faction relations sent by the server have **no effect in the game yet**: this client version disables its `FactionRelation` hook because the

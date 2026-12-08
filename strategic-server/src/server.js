@@ -7,6 +7,7 @@ import { saveToFile, loadFromFile } from './persist.js';
 import { Bridge, loadOrCreateKey, markEveryoneOffline, parseMap, normalizeMap, suggestMap, DEFAULT_MAP } from './bridge.js';
 import { startBridgeServer } from './bridge-tcp.js';
 import { startMapServer } from './mapapi.js';
+import { Players, ensureSeason, carryPlayers, announceEnd, SEASON_DAYS } from './players.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4040);
@@ -25,6 +26,11 @@ if (process.env.FRESH !== '1') {
   }
 }
 world ||= createWorld(cfg);
+// A season: the world keeps everything until it ends, then it is archived and a new one begins. SEASON_DAYS are real days.
+const seasonDays = process.env.SEASON_DAYS ? Number(process.env.SEASON_DAYS) : null;
+if (seasonDays != null && !(seasonDays > 0 && seasonDays <= 3650)) { console.error('SEASON_DAYS must be a number of days between 0 and 3650'); process.exit(2); }
+ensureSeason(world, { days: seasonDays });
+console.log(`season ${world.era.n} ends ${new Date(world.era.end).toISOString()}`);
 if (state.resumed) markEveryoneOffline(world); // no game server is connected yet after a restart
 
 // The bridge to the Kenshi game server. Local-only unless BRIDGE_HOST says otherwise; every connection must prove
@@ -42,16 +48,29 @@ if (process.env.BRIDGE !== '0') {
   bridge.mapFile = mapFile;
   startBridgeServer(bridge, { host: BRIDGE_HOST, port: BRIDGE_PORT }).on('listening', () => console.log(`bridge listening on ${BRIDGE_HOST}:${BRIDGE_PORT} (shared key: ${keyFile})`));
 }
-// The read-only live map (/v1/...) that the in-game Battle Map reads. MAP_API=0 turns it off; MAP_HOST exposes it to players.
+const players = bridge ? new Players({ getWorld: () => world, bridge }) : null;
+// The live map (/v1/...) that the in-game Battle Map reads. MAP_API=0 turns it off; MAP_HOST exposes it to players.
 if (process.env.MAP_API !== '0') {
   const host = process.env.MAP_HOST || '127.0.0.1', port = Number(process.env.MAP_PORT || 4043);
-  startMapServer({ getWorld: () => world, getOptions: () => ({ map: bridge?.map ?? null, speed: state.paused ? 0 : state.speed }), host, port })
-    .on('listening', () => console.log(`live map API on http://${host}:${port}/v1/map (read-only)`))
+  startMapServer({ getWorld: () => world, players, getOptions: () => ({ map: bridge?.map ?? null, speed: state.paused ? 0 : state.speed }), host, port })
+    .on('listening', () => console.log(`live map API on http://${host}:${port}/v1/map`))
     .on('error', (e) => console.error(`live map API unavailable: ${e.message}`)); // the war goes on without it
 }
 function save() {
   try { state.saveBytes = saveToFile(world, SAVE_FILE); state.savedAt = Date.now(); state.saveError = null; return true; }
   catch (e) { state.saveError = e.message; console.error('save failed:', e.message); return false; }
+}
+// Archive this world, then begin the next season. Nothing is lost if the archive cannot be written: the season just goes on.
+// With WIPE_EXIT=1 the process ends with status 75 so that whoever runs it (play.sh) can restart the game server with an empty world too.
+let wipeFailedAt = 0;
+function wipe(seed = (Math.random() * 2 ** 32) >>> 0) {
+  const file = path.join(path.dirname(SAVE_FILE), 'archive', `season-${world.era.n}-${world.era.id}.json`);
+  try { saveToFile(world, file); } catch (e) { wipeFailedAt = Date.now(); console.error(`season not ended, the archive failed: ${e.message}`); return false; }
+  cfg.seed = seed; world = carryPlayers(world, createWorld(cfg), { days: seasonDays ?? SEASON_DAYS });
+  state.lastSeq = 0; state.carry = 0; state.resumed = false; const saved = save();
+  console.log(`season ${world.era.n} begins; the last one is in ${file}`);
+  if (process.env.WIPE_EXIT === '1' && saved) setTimeout(() => process.exit(75), 200);
+  return true;
 }
 const clients = new Set();
 
@@ -65,7 +84,7 @@ function chronicles() {
     return { id: c.id, name: c.name, leader: c.leader, archetype: c.archetype, kind: c.kind, born: c.born, died: c.died, cause: c.cause, parent: c.parent, counts };
   });
 }
-const meta = () => ({ bridge: bridge ? { host: BRIDGE_HOST, port: BRIDGE_PORT, ...bridge.status() } : null, paused: state.paused, speed: state.speed, seed: cfg.seed, bots: cfg.bots, savedAt: state.savedAt, saveBytes: state.saveBytes, resumed: state.resumed, saveError: state.saveError });
+const meta = () => ({ bridge: bridge ? { host: BRIDGE_HOST, port: BRIDGE_PORT, ...bridge.status() } : null, paused: state.paused, speed: state.speed, seed: cfg.seed, season: world.era, bots: cfg.bots, savedAt: state.savedAt, saveBytes: state.saveBytes, resumed: state.resumed, saveError: state.saveError });
 
 function broadcast() {
   if (!clients.size) { state.lastSeq = world.seq; return; }
@@ -82,6 +101,8 @@ setInterval(() => {
     state.carry -= n;
     for (let i = 0; i < n; i++) step(world);
   }
+  announceEnd(world);
+  if (Date.now() >= world.era.end && Date.now() - wipeFailedAt > 60000) wipe();
   bridge?.tick(); // relay what changed to the game servers, and drop dead connections
   broadcast();
 }, 250);
@@ -114,6 +135,11 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' && url.pathname === '/api/accounts') {
     const rows = [...(world.accounts?.values() ?? [])].map((a) => { const f = a.faction != null ? world.factions.get(a.faction) : null, m = f?.members.find((x) => x.id === a.member); return { uid: a.uid, name: a.name, online: !!a.online, faction: f ? { id: f.id, name: f.name } : null, rank: m?.rank ?? null, job: m?.job ?? null }; });
     return json(res, 200, { accounts: rows });
+  }
+  if (req.method === 'POST' && url.pathname === '/api/accounts/forget-key') { // a player lost their key: /api/accounts/forget-key?uid=kmp:Name
+    const origin = req.headers.origin;
+    if (origin && !LOCAL.test(new URL(origin).host)) { res.writeHead(403); return res.end('forbidden origin'); }
+    return players?.forget(url.searchParams.get('uid')) ? json(res, 200, { ok: true }) : json(res, 404, { error: 'unknown player' });
   }
   if (req.method === 'GET' && url.pathname === '/api/feed') return json(res, 200, { events: world.events.slice(-600) });
   if (req.method === 'GET' && url.pathname === '/api/chronicles') return json(res, 200, { chronicles: chronicles() });
@@ -154,9 +180,8 @@ const server = http.createServer((req, res) => {
       if (typeof c.paused === 'boolean') state.paused = c.paused;
       if (Number.isFinite(c.speed)) state.speed = clamp(c.speed, 0.5, 60);
       if (c.reset) {
-        cfg.seed = Number.isFinite(c.reset.seed) ? c.reset.seed >>> 0 : cfg.seed;
         cfg.bots = Number.isFinite(c.reset.bots) ? clamp(Math.floor(c.reset.bots), 0, 100) : cfg.bots;
-        world = createWorld(cfg); state.lastSeq = 0; state.carry = 0; state.resumed = false; save();
+        if (!wipe(Number.isFinite(c.reset.seed) ? c.reset.seed >>> 0 : cfg.seed)) return json(res, 500, { error: 'the old world could not be archived, so it was kept' });
       }
       json(res, 200, meta());
     });

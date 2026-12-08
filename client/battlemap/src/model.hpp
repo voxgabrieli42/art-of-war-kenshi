@@ -17,7 +17,7 @@ struct Site { std::string name; float x = 0, y = 0; int owner = -1, tier = 0, ga
 struct Faction {
   int id = -1; std::string name, title, ruler, rank, kind; Colour colour;
   int places = 0, cities = 0, towns = 0, armies = 0, troops = 0, population = 0, routes = 0, influence = 0, cohesion = 0, score = 0, lord = -1, capital = -1;
-  double cats = 0; float occupation = 0; std::vector<int> regions, allies, wars, vassals; int power[5] = {}; // military, territory, economy, diplomacy, trade
+  double cats = 0; float occupation = 0; bool open = false; std::vector<int> regions, allies, wars, vassals; int power[5] = {}; // military, territory, economy, diplomacy, trade
 };
 struct Army { float x = 0, y = 0; int faction = -1, site = -1, target = -1, troops = 0, morale = 0; std::string mission, general; };
 struct Caravan { float x = 0, y = 0; int a = -1, b = -1; bool guard = false; std::vector<int> path; };
@@ -60,7 +60,7 @@ inline World parseWorld(const std::string& text) {
     o.name = str(f, "name"); o.rank = str(f, "rank"); o.kind = str(f, "kind"); o.title = str(at(f, "ruler"), "title"); o.ruler = str(at(f, "ruler"), "name");
     const std::string c = str(f, "colour"); uint32_t v = 0x888888; if (c.size() == 7 && c[0] == '#' && c.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string::npos) v = uint32_t(std::stoul(c.substr(1), nullptr, 16)); o.colour = rgb(v);
     o.places = integer(f, "places"); o.cities = integer(f, "cities"); o.towns = integer(f, "towns"); o.armies = integer(f, "armies"); o.troops = integer(f, "troops"); o.population = integer(f, "population"); o.routes = integer(f, "routes");
-    o.influence = integer(f, "influence"); o.cohesion = integer(f, "cohesion"); o.score = integer(f, "score"); o.lord = integer(f, "lord", -1); o.capital = integer(f, "capital", -1); o.cats = num(f, "cats"); o.occupation = float(num(f, "occupation"));
+    o.influence = integer(f, "influence"); o.cohesion = integer(f, "cohesion"); o.score = integer(f, "score"); o.lord = integer(f, "lord", -1); o.capital = integer(f, "capital", -1); o.cats = num(f, "cats"); o.occupation = float(num(f, "occupation")); o.open = at(f, "open") == true;
     o.regions.assign(w.regions.size(), 0); const J& rs = at(f, "regions"); if (rs.is_object()) for (auto& [k, n] : rs.items()) { auto it = slug.find(k); if (it != slug.end() && n.is_number_integer()) o.regions[it->second] = n.get<int>(); }
     o.allies = ints(at(f, "allies")); o.wars = ints(at(f, "wars")); o.vassals = ints(at(f, "vassals"));
     static const char* parts[5] = {"military", "territory", "economy", "diplomacy", "trade"}; for (int i = 0; i < 5; i++) o.power[i] = integer(at(f, "power"), parts[i]);
@@ -82,6 +82,27 @@ inline World parseWorld(const std::string& text) {
   }
   if (at(d, "players").is_array()) for (const J& p : at(d, "players")) { w.players[str(p, "name")] = integer(p, "faction", -1); w.online += at(p, "online") == true; }
   return w;
+}
+
+// ── joining: what /v1/me says about the player, and what the plugin knows about the game ──
+struct Character { int id = -1; std::string name, save, faction, rank, title; double played = 0; bool saved = false; }; // saved: this computer has the game
+struct Lobby {
+  bool known = false, online = false, busy = false; int season = 0, character = -1, most = 8; double secondsLeft = 0; std::vector<Character> characters;
+  std::string player, code, error; // why the last request failed
+};
+struct Game { bool can = false, menu = true, editing = false, entering = false, stuck = false; std::string character, start; int savedAgo = -1; }; // can: the plugin can start games by itself
+
+// A save name becomes a folder on the player's disk, so only plain ones are accepted.
+inline bool plainSave(const std::string& s) { return s.size() >= 5 && s.size() <= 60 && s.compare(0, 4, "AoW-") == 0 && s.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-") == std::string::npos; }
+inline Character parseCharacter(const detail::J& c) {
+  using namespace detail; Character o; o.id = integer(c, "id", -1); o.name = str(c, "name"); o.save = str(c, "save"); o.faction = str(at(c, "faction"), "name"); o.rank = str(c, "rank"); o.title = str(c, "title"); o.played = num(c, "played"); if (!plainSave(o.save)) o.id = -1;
+  return o;
+}
+inline Lobby parseLobby(const std::string& text) {
+  using namespace detail; const J d = J::parse(text); if (!at(d, "season").is_object() || !at(d, "characters").is_array()) throw std::runtime_error("not a player document");
+  Lobby l; l.known = true; l.online = at(at(d, "player"), "online") == true; l.player = str(at(d, "player"), "name"); l.season = integer(at(d, "season"), "n"); l.secondsLeft = num(at(d, "season"), "secondsLeft"); l.character = integer(d, "character", -1); l.most = integer(d, "most", 8);
+  for (const J& c : at(d, "characters")) { Character o = parseCharacter(c); if (o.id >= 0 && l.characters.size() < 32) l.characters.push_back(std::move(o)); }
+  return l;
 }
 
 }  // namespace aow

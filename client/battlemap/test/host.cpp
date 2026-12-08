@@ -6,12 +6,112 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <dinput.h>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <string>
 
 static void say(const char* f, int a = 0, int b = 0) { std::printf(f, a, b); std::printf("\n"); std::fflush(stdout); }
+// ── a SaveManager with the shape of Kenshi's, for the plugin to find ──
+// Orders are only written down; the main loop carries them out, as in Kenshi. "Loading" takes a moment, then the title screen is gone.
+extern "C" {
+struct Text { union { char near_[16]; const char* text; }; size_t size, room; void* spare; };
+struct Manager { Text current, version, local, user; int order, flags, delay, pad; Text name, location; char name2[64]; } g_manager;
+void *g_editor, *g_player[100], *g_playerAt = g_player; struct King { void* pad[4]; void* title; } g_king; int g_zones[64]; void* g_zonesAt = g_zones;
+void note(Manager* m, const Text* t) { std::snprintf(m->name2, sizeof m->name2, "%.*s", int(t->size), t->room < 16 ? t->near_ : t->text); }
+void showTitle(King*, int) {} Manager* theManager() { return &g_manager; }
+void newGame(Manager*, const Text*); void loadGame(Manager*, const Text*); void saveGame(Manager*, const Text*, bool); void quickKeys(); void carryOut(); void autoSave();
+static_assert(offsetof(Manager, local) == 0x50 && offsetof(Manager, user) == 0x78 && offsetof(Manager, order) == 0xA0 && offsetof(Manager, name) == 0xB0, "Kenshi's layout");
+}
+asm(R"(.intel_syntax noprefix
+.macro fn name
+.globl \name
+.def \name; .scl 2; .type 32; .endef
+.seh_proc \name
+\name: push rbx
+.seh_pushreg rbx
+sub rsp, 48
+.seh_stackalloc 48
+.seh_endprologue
+.endm
+.macro done name
+add rsp, 48
+pop rbx
+ret
+.seh_endproc
+.endm
+fn newGame
+  cmp qword ptr g_editor[rip], 0
+  mov rbx, rcx
+  jne 1f
+  cmp dword ptr [rcx+0xA0], 0
+  jne 1f
+  mov dword ptr [rcx+0xA0], 4
+  call note
+1:
+done newGame
+fn saveGame
+  cmp qword ptr g_editor[rip], 0
+  {disp32} jne 1f
+  cmp dword ptr [rcx+0xA0], 0
+  {disp32} jne 1f
+  mov dword ptr [rcx+0xA0], 1
+  call note
+1:
+done saveGame
+fn loadGame
+  mov [rsp+40], rdi
+  mov rdi, rcx
+  cmp qword ptr g_editor[rip], 0
+  jne 1f
+  cmp dword ptr [rdi+0xA0], 0
+  jne 1f
+  mov qword ptr [rdi+0xA0], 2
+  call note
+1: mov rdi, [rsp+40]
+done loadGame
+fn quickKeys
+  call theManager
+  .byte 0x48, 0x8B, 0xC8
+  .byte 0x45, 0x33, 0xC0
+  lea rdx, [rsp+32]
+  call saveGame
+  nop
+  call theManager
+  .byte 0x48, 0x8B, 0xC8
+  lea rdx, [rsp+32]
+  call loadGame
+done quickKeys
+fn carryOut
+  cmp qword ptr g_king[rip+32], 0
+  je 1f
+  .byte 0x33, 0xD2
+  lea rcx, g_king[rip]
+  call showTitle
+1:
+done carryOut
+fn autoSave
+  mov rax, g_zonesAt[rip]
+  cmp dword ptr [rax+0x98], 0
+  {disp32} jne 1f
+  mov rax, g_playerAt[rip]
+  cmp qword ptr [rax+0x298], 0
+  {disp32} jne 1f
+1:
+done autoSave
+.att_syntax prefix
+)");
+static Text text(const char* s) { Text t{}; t.size = std::strlen(s); t.room = t.size < 16 ? 15 : t.size; if (t.size < 16) std::strcpy(t.near_, s); else t.text = s; return t; }
+static void kenshiLoop() { // what Kenshi does between frames
+  static DWORD closeEditor = 0; if (closeEditor && GetTickCount() > closeEditor) { closeEditor = 0; g_editor = nullptr; std::puts("editor closed"); }
+  const int o = g_manager.order; if (!o) return;
+  std::printf("%s %s\n", o == 4 ? "NEW GAME" : o == 2 ? "LOAD" : "SAVE", g_manager.name2); std::fflush(stdout); g_manager.order = 0;
+  if (o == 1) { CreateDirectoryA("save", nullptr); const std::string d = std::string("save\\") + g_manager.name2; CreateDirectoryA(d.c_str(), nullptr); if (FILE* f = std::fopen((d + "\\quick.save").c_str(), "w")) std::fclose(f); return; }
+  Sleep(700); g_king.title = nullptr; if (o == 4) { g_editor = &g_editor; closeEditor = GetTickCount() + 4000; }
+}
+
 static LRESULT CALLBACK gameProc(HWND h, UINT m, WPARAM w, LPARAM l) { if (m == WM_DESTROY) PostQuitMessage(0); return DefWindowProcA(h, m, w, l); }
 static WNDPROC g_game;
 static LRESULT CALLBACK kmpProc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -22,6 +122,7 @@ static LRESULT CALLBACK kmpProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 
 int main(int argc, char** argv) {
   if (argc < 3) return 2;
+  g_manager.local = text("save\\"); g_manager.user = text("C:\\nowhere\\kenshi\\save\\"); g_king.title = &g_king; volatile bool never = false; if (never) { quickKeys(); carryOut(); autoSave(); newGame(nullptr, nullptr); } // keep them in the program
   DXGI_FORMAT fmt = DXGI_FORMAT_R8G8B8A8_UNORM; if (argc > 3) fmt = !std::strcmp(argv[3], "bgra") ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R10G10B10A2_UNORM;
   void (*stop[4])() = {}; int plugins = 0; // Ogre loads the plugins one after another, in the order of Plugins_x64.cfg
   for (char* name = std::strtok(argv[1], "+"); name && plugins < 4; name = std::strtok(nullptr, "+")) {
@@ -38,6 +139,7 @@ int main(int argc, char** argv) {
   kb->SetDataFormat(&c_dfDIKeyboard); ms->SetDataFormat(&c_dfDIMouse2); DIPROPDWORD p{}; p.diph.dwSize = sizeof p; p.diph.dwHeaderSize = sizeof(DIPROPHEADER); p.diph.dwHow = DIPH_DEVICE; p.dwData = 64; for (IDirectInputDevice8A* x : {kb, ms}) { x->SetCooperativeLevel(h, DISCL_FOREGROUND | DISCL_NONEXCLUSIVE); x->SetProperty(DIPROP_BUFFERSIZE, &p.diph); x->Acquire(); }
   const DWORD t0 = GetTickCount(), life = DWORD(std::atoi(argv[2])) * 1000; int frame = 0; bool live = true;
   while (live && GetTickCount() - t0 < life) {
+    kenshiLoop();
     MSG m; while (PeekMessageA(&m, nullptr, 0, 0, PM_REMOVE)) { if (m.message == WM_QUIT) live = false; TranslateMessage(&m); DispatchMessageA(&m); }
     for (IDirectInputDevice8A* x : {kb, ms}) {
       DIDEVICEOBJECTDATA b[64]; DWORD n = 64; HRESULT r = x->GetDeviceData(sizeof b[0], b, &n, 0); if (FAILED(r)) { x->Acquire(); continue; }
