@@ -1,4 +1,4 @@
-// The public live-map API: no controls and no secrets. All of it is read-only except /v1/play, where a player picks a character (players.js). The in-game Battle Map (client/battlemap) reads it.
+// The public live-map API: no controls and no secrets. All of it is read-only except /v1/play, where a player picks a character, and /v1/order, where they command their nation (players.js). The in-game Battle Map (client/battlemap) reads it.
 // It runs on its own port because the dashboard port has controls and must stay on this machine.
 // Times are strategic days. Positions are map units (0..size); `game` in /v1/map gives the matching Kenshi world bounds.
 import http from 'node:http';
@@ -6,9 +6,9 @@ import crypto from 'node:crypto';
 import { sitesOf, popOf, rankOf, allied } from './sim.js';
 import { hopCost, armiesOf, seasonOf } from './armies.js';
 import { rulerOf, titleOf } from './hierarchy.js';
-import { BridgeError } from './bridge.js';
+import { sizeOf } from './units.js';
+import { BridgeError, HIDDEN } from './bridge.js'; // the same fog of war as the bridge
 
-const HIDDEN = new Set(['intrigue', 'presence']); // same fog of war as the bridge: spies stay secret
 const ROWS = ['North', 'Central', 'South'], COLS = ['West', '', 'East'];
 export const REGIONS = ROWS.flatMap((r) => COLS.map((c) => {
   const name = r === 'Central' ? (c ? `${c}ern Marches` : 'Heartland') : c ? `${r}-${c}` : `${r}lands`;
@@ -63,7 +63,7 @@ export function assets(w) { // what moves on the map: armies in the field and ca
   for (const a of w.armies.values()) {
     const s = w.sites[a.site], n = a.path.length ? w.sites[a.path[0]] : null, f = w.factions.get(a.faction);
     const k = n ? Math.min(1, a.progress / Math.max(1, hopCost(w, a.site, a.path[0]))) : 0, g = a.general != null ? f?.members.find((m) => m.id === a.general) : null;
-    out.push({ kind: 'army', id: `army-${a.id}`, faction: a.faction, x: at(s.x + (n ? (n.x - s.x) * k : 0)), y: at(s.y + (n ? (n.y - s.y) * k : 0)), site: a.site, target: a.target, mission: a.mission, troops: Math.round(a.troops), morale: Math.round(a.morale), general: g ? g.name : null });
+    out.push({ kind: 'army', id: `army-${a.id}`, faction: a.faction, x: at(s.x + (n ? (n.x - s.x) * k : 0)), y: at(s.y + (n ? (n.y - s.y) * k : 0)), site: a.site, target: a.target, mission: a.mission, unit: sizeOf(a.troops).type, troops: Math.round(a.troops), morale: Math.round(a.morale), general: g ? g.name : null });
   }
   for (const r of w.routes.values()) { // a caravan walks the route and back, one place a day
     const n = r.path.length - 1, t = n > 0 ? w.tick % (2 * n) : 0, s = w.sites[r.path[t <= n ? t : 2 * n - t]];
@@ -160,14 +160,14 @@ export function startMapServer({ getWorld, getOptions = () => ({}), players = nu
       console.error('map api:', e); return send(res, 500, { error: 'internal error' }, limit);
     };
     const token = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.authorization ?? '')?.[1];
-    if (players && req.method === 'POST' && req.url === '/v1/play') { // the only request that changes anything: a player picks a character and a nation
+    if (players && req.method === 'POST' && (req.url === '/v1/play' || req.url === '/v1/order')) { // the only requests that change anything: a player picks a character and a nation, or gives an order
       const parts = []; let size = 0;
       req.on('data', (d) => { size += d.length; if (size <= 4096) parts.push(d); });
       req.on('end', () => {
         try {
           if (size > 4096) throw new BadRequest('too long');
           let body; try { body = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { throw new BadRequest('bad JSON'); }
-          send(res, 200, players.play(token, body), limit); cache = { world: null, body: '' };
+          send(res, 200, req.url === '/v1/play' ? players.play(token, body) : players.order(token, body), limit); cache = { world: null, body: '' };
         } catch (e) { refuse(e); }
       });
       return;
@@ -176,6 +176,7 @@ export function startMapServer({ getWorld, getOptions = () => ({}), players = nu
     try {
       const url = new URL(req.url, 'http://map');
       if (players && url.pathname === '/v1/me') return send(res, 200, players.me(url.searchParams.get('name'), token), limit);
+      if (players && url.pathname === '/v1/realm') return send(res, 200, players.realm(url.searchParams.get('name'), token), limit);
       if (players && url.pathname === '/v1/season') return send(res, 200, players.season(), limit);
       if (url.pathname === '/v1/stream') {
         if (streams.size >= MAX_STREAMS) return send(res, 503, { error: 'too many streams' }, limit);

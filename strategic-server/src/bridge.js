@@ -11,7 +11,7 @@ import { addPlayerFaction, breakaway, NEWCOMER_DAYS, newcomer, issueOrder, setPl
 export const PROTOCOL = 1;
 export const MAX_LINE = 64 * 1024;
 const BUFFER_SIZE = 5000;
-const HIDDEN = new Set(['intrigue', 'presence']); // secrets stay on the strategic side (fog of war)
+export const HIDDEN = new Set(['intrigue', 'presence', 'edict']); // secrets stay on the strategic side (fog of war); an edict is known abroad when a messenger takes it there
 // A CANDIDATE for the world bounds in Kenshi units, from one community report (a Steam post puts the map corner at
 // -147456,-147456, units of 1/10 m): UNVERIFIED. It stays flagged uncalibrated until measured with tools/calibrate-map.js.
 export const DEFAULT_MAP = { minX: -147456, maxX: 147456, minZ: -147456, maxZ: 147456, calibrated: false };
@@ -80,8 +80,10 @@ export const cleanName = (v, max = 30) => (typeof v === 'string' ? v.replace(/[\
 export const cleanOrder = (o) => {
   need(o && typeof o === 'object' && typeof o.type === 'string', 'bad_order', 'order.type is required');
   const out = {};
-  for (const k of ['type', 'job', 'rank', 'offence', 'punishment', 'building', 'name', 'kind']) if (typeof o[k] === 'string') out[k] = o[k].slice(0, 40);
-  for (const k of ['member', 'site', 'from', 'to', 'amount', 'days', 'army', 'general']) if (isNum(o[k])) out[k] = o[k];
+  for (const k of ['type', 'job', 'rank', 'offence', 'punishment', 'building', 'kind', 'office', 'edict', 'proposal', 'means', 'movement', 'method', 'order', 'role', 'as']) if (typeof o[k] === 'string') out[k] = o[k].slice(0, 40);
+  for (const k of ['name', 'text']) if (typeof o[k] === 'string') out[k] = cleanName(o[k], k === 'text' ? 160 : 40); // other players read these
+  for (const k of ['member', 'site', 'from', 'to', 'amount', 'days', 'army', 'general', 'faction', 'unit', 'with', 'band', 'id', 'target', 'war', 'cities', 'politics']) if (isNum(o[k])) out[k] = o[k];
+  for (const k of ['on', 'force']) if (typeof o[k] === 'boolean') out[k] = o[k];
   return out;
 };
 
@@ -260,16 +262,18 @@ export class Bridge {
 
       command: (s, m, w) => {
         const a = this.#mine(w, s, m.uid);
-        need(a.faction != null, 'no_faction', 'you are not in a faction');
-        const f = w.factions.get(a.faction);
-        need(f && f.members.some((x) => x.id === a.member), 'no_faction', 'you are no longer a member');
-        const r = issueOrder(w, a.faction, { ...cleanOrder(m.order), actor: a.member });
-        return { order: r };
+        return { order: this.order(w, a, m.order) };
       },
     };
   }
 
-  // ── membership: used by the messages above and by players.js ──
+  // ── used by the messages above and by players.js ──
+  seat(w, a) { // the nation and the member of a player
+    need(a.faction != null, 'no_faction', 'you are not in a faction');
+    const f = w.factions.get(a.faction), m = f?.members.find((x) => x.id === a.member);
+    need(m, 'no_faction', 'you are no longer a member'); return { f, m };
+  }
+  order(w, a, o) { const { f, m } = this.seat(w, a); return issueOrder(w, f.id, { ...cleanOrder(o), actor: m.id }); }
   #heroOf(a) { return a.characters?.find((c) => c.id === a.character)?.name ?? a.name; }
   found(w, a, { name: wanted, ruler, at }) {
     need(a.faction == null, 'already_member', 'leave your faction first');

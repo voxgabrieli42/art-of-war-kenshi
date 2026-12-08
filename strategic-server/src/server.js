@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createWorld, step, snapshot, courtOf, issueOrder } from './sim.js';
 import { saveToFile, loadFromFile } from './persist.js';
-import { Bridge, loadOrCreateKey, markEveryoneOffline, parseMap, normalizeMap, suggestMap, DEFAULT_MAP } from './bridge.js';
+import { Bridge, loadOrCreateKey, markEveryoneOffline, parseMap, normalizeMap, suggestMap, DEFAULT_MAP, cleanOrder } from './bridge.js';
 import { startBridgeServer } from './bridge-tcp.js';
 import { startMapServer } from './mapapi.js';
 import { Players, ensureSeason, carryPlayers, announceEnd, SEASON_DAYS } from './players.js';
@@ -153,9 +153,8 @@ const server = http.createServer((req, res) => {
     let body = ''; req.on('data', (d) => { body += d; if (body.length > 1024) req.destroy(); });
     req.on('end', () => {
       let o; try { o = JSON.parse(body || '{}'); } catch { return json(res, 400, { error: 'bad json' }); }
-      const clean = {};
-      for (const k of ['type', 'job', 'rank', 'offence', 'punishment', 'building', 'name', 'kind']) if (typeof o[k] === 'string') clean[k] = o[k].slice(0, 40);
-      for (const k of ['actor', 'member', 'site', 'from', 'to', 'amount', 'days']) if (Number.isFinite(o[k])) clean[k] = o[k];
+      let clean; try { clean = cleanOrder(o); } catch (e) { return json(res, 400, { error: e.message }); }
+      if (Number.isFinite(o.actor)) clean.actor = o.actor;
       json(res, 200, issueOrder(world, Number(fm[1]), clean));
     });
     return;

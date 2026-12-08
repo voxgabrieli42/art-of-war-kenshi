@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { BridgeError, cleanName } from './bridge.js';
 import { log } from './sim.js';
 import { titleOf } from './hierarchy.js';
+import { realmOf } from './realm.js';
 
 export const SEASON_DAYS = 63, MAX_CHARACTERS = 8;
 const DAY = 86400000, HOUR = 3600000;
@@ -105,6 +106,17 @@ export class Players {
     if (before.character !== a.character) { a.site = null; this.bridge.swap(w, before, a); } // the other character goes to sleep
     c.faction = a.faction; c.member = a.member; c.played = this.now(); a.key ??= hash(token);
     return { season: this.season(), created: made, character: this.#show(w, c) };
+  }
+
+  // The government of the nation of the character being played, and orders to it. Only for whoever owns the name.
+  #commander(name, token) {
+    const w = this.getWorld(), a = this.#account(name, token); need(a?.online, 'offline', 'connect to the game server first'); need(a.key, 'no_character', 'choose a character first');
+    this.#sync(w, a); return { w, a, ...this.bridge.seat(w, a) };
+  }
+  realm(name, token) { const { w, f, m } = this.#commander(name, token); return realmOf(w, f, m); }
+  order(token, body) { // { name, order: { type, … } }
+    need(body && typeof body === 'object' && !Array.isArray(body), 'bad_request', 'a JSON object is required');
+    const { w, a } = this.#commander(body.name, token); return { order: this.bridge.order(w, a, body.order) };
   }
 
   forget(uid) { const a = this.getWorld().accounts?.get(uid); if (a) a.key = null; return !!a; } // a player who lost their key: the next one to connect with the name owns it

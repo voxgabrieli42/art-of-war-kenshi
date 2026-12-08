@@ -4,6 +4,10 @@
 import { log, sitesOf, atWar, SN, clamp, borderFactions, rankOf, BUILD } from './sim.js';
 import { personName } from './names.js';
 import { raiseArmy, marchArmy, retreatArmy, disbandArmy } from './armies.js';
+import { applyGovernment, onSuccession, heirOf, clearCourt, minor, isSovereign, IMPERIAL } from './empire.js';
+import { SECRETS } from './intrigue.js';
+import { COLONIAL } from './colonies.js';
+import { UNIT_COMMANDS, commands } from './units.js';
 
 export const RANK_LEVEL = { recruit: 0, member: 1, officer: 2, governor: 3, marshal: 3, steward: 3, ruler: 4 };
 export const JOBS = ['unassigned', 'gatherer', 'builder', 'engineer', 'researcher', 'scientist', 'soldier', 'guard', 'merchant', 'police'];
@@ -33,7 +37,7 @@ const own = (w, f) => (w.bySite ? sitesOf(w, f) : w.sites.filter((s) => s.owner 
 export const rulerOf = (f) => f.members.find((m) => m.rank === 'ruler');
 export const memberOf = (f, id) => f.members.find((m) => m.id === id);
 export const getMods = (f) => f._mods || NO_MODS;
-export const titleOf = (f, nSites) => TITLES[f.archetype][rankOf(nSites)];
+export const titleOf = (f, nSites) => (f.empire ? 'Emperor' : TITLES[f.archetype][rankOf(nSites)]);
 
 function pickJob(w, arch) {
   const wts = JOB_WEIGHTS[arch]; let r = w.rng.next() * Object.values(wts).reduce((a, b) => a + b, 0);
@@ -51,6 +55,7 @@ function newMember(w, f, { rank = 'recruit', name, job = 'unassigned', site, loy
   return m;
 }
 
+export const addMember = newMember;
 export function refreshLeader(w, f) {
   const r = rulerOf(f);
   if (!r) return;
@@ -69,7 +74,7 @@ export function initHierarchy(w, f, { members = true } = {}) {
 }
 
 export function recruitMembers(w, f, n) { for (let i = 0; i < n && f.members.length < memberCap(w, f); i++) newMember(w, f, { rank: 'recruit' }); }
-const memberCap = (w, f) => Math.min(40, 3 + 2 * own(w, f).length);
+export const memberCap = (w, f) => Math.min(40, 3 + 2 * own(w, f).length + (f.empire ? 12 : 0)); // an empire has a court as well
 
 // ───────────── Job effects ─────────────
 function computeMods(f) {
@@ -91,7 +96,7 @@ function offenceFor(w, f, m) {
   if (m.job === 'merchant') o.push(['smuggling', 1.4]);
   if (m.job === 'soldier' || m.job === 'guard') o.push(['desertion', m.loyalty < 50 ? 1.2 : 0.2]);
   if (m.loyalty < 35) o.push(['sedition', 1]);
-  if (RANK_LEVEL[m.rank] >= 3) o.push(['corruption', m.loyalty < 55 ? 1.5 : 0.3]);
+  if (RANK_LEVEL[m.rank] >= 3 || m.office || m.colony) o.push(['corruption', m.loyalty < 55 ? 1.5 : 0.3]);
   let r = w.rng.next() * o.reduce((a, [, v]) => a + v, 0);
   for (const [k, v] of o) if ((r -= v) <= 0) return k;
   return 'theft';
@@ -159,8 +164,8 @@ export function expelMember(w, f, m, why) {
 // ───────────── Succession ─────────────
 const rankScore = (m) => RANK_LEVEL[m.rank] * 10 + m.loyalty * 0.3 + m.skill * 10;
 function promoteBest(w, f) {
-  const cands = f.members.filter((m) => m.rank !== 'ruler' && !m.jail);
-  const best = cands.length ? cands.reduce((a, b) => (rankScore(b) > rankScore(a) ? b : a)) : null;
+  const cands = f.members.filter((m) => m.rank !== 'ruler' && !m.jail && !minor(w, m)), heir = f.empire ? heirOf(f) : null;
+  const best = heir ?? (cands.length ? cands.reduce((a, b) => (rankScore(b) > rankScore(a) ? b : a)) : null);
   const m = best || newMember(w, f, { rank: 'member' });
   m.rank = 'ruler'; m.job = 'unassigned'; m.loyalty = 100; m.order = null; m.jail = null; m.rebel = false;
   return m;
@@ -172,7 +177,7 @@ export function succeedRuler(w, f) {
   const old = rulerOf(f);
   if (old) f.members.splice(f.members.indexOf(old), 1);
   const heir = promoteBest(w, f);
-  refreshLeader(w, f);
+  onSuccession(w, f, heir); refreshLeader(w, f);
   log(w, 'succession', `${f.leader} succeeded ${old ? old.name : 'the fallen ruler'} as head of ${f.name}`, { faction: f.id });
   return { old, heir };
 }
@@ -190,6 +195,13 @@ export function onSiteCaptured(w, loser, site) {
   }
 }
 
+// A player whose member moved to another nation goes with them.
+function relinkAccounts(w, f) {
+  if (!w.accounts?.size) return;
+  const ids = new Set(f.members.filter((m) => m.kind === 'player').map((m) => m.id)); if (!ids.size) return;
+  for (const a of w.accounts.values()) { if (a.member != null && ids.has(a.member)) a.faction = f.id; for (const c of a.characters ?? []) if (c.member != null && ids.has(c.member)) c.faction = f.id; }
+}
+
 // Split a faction's members between its parts after a secession or collapse. Each part is {faction, sites:Set}.
 export function distributeMembers(w, parent, parts, { rebel = null, rebelPart = null, capital = null } = {}) {
   const all = parent.members; parent.members = [];
@@ -203,7 +215,8 @@ export function distributeMembers(w, parent, parts, { rebel = null, rebelPart = 
     if (!f.members.some((m) => m.rank === 'ruler')) promoteBest(w, f);
     if (f.members.filter((m) => m.rank === 'ruler').length > 1) { let first = true; for (const m of f.members) if (m.rank === 'ruler') { if (first) first = false; else m.rank = 'officer'; } }
     f.laws = { ...(f.laws || DEFAULT_LAWS[f.archetype]) };
-    refreshLeader(w, f);
+    if (f !== parent) for (const m of f.members) clearCourt(m);
+    relinkAccounts(w, f); refreshLeader(w, f);
   }
 }
 
@@ -234,7 +247,7 @@ function allowed(w, f, actorM, action, target, args = {}) {
     return 'not permitted';
   }
   if (action === 'build') return ['ruler', 'steward'].includes(actorM.rank) || (actorM.rank === 'governor' && args.site === actorM.site) ? null : 'not permitted';
-  if (action === 'reinforce') return ['ruler', 'marshal'].includes(actorM.rank) ? null : 'only the ruler or a marshal moves troops';
+  if (action === 'reinforce') return ['ruler', 'marshal'].includes(actorM.rank) || actorM.office === 'field_commander' ? null : 'only the ruler or a marshal moves troops';
   if (action === 'recruit') return lv >= 3 ? null : 'not permitted';
   return 'unknown action';
 }
@@ -274,7 +287,7 @@ export function issueOrder(w, factionId, order = {}) {
       log(w, 'trial', `${f.name} jailed ${target.rank} ${target.name} (${days} days)`, { faction: f.id });
       return { ok: true };
     }
-    case 'release': { if (!target.jail) return fail('not jailed'); if ((err = allowed(w, f, actorM, 'jail', target))) return fail(err); target.jail = null; return { ok: true }; }
+    case 'release': { if (!target.jail) return fail('not jailed'); if (target.jail.by != null) return fail('another nation holds that person: pay the ransom'); if ((err = allowed(w, f, actorM, 'jail', target))) return fail(err); target.jail = null; return { ok: true }; }
     case 'promote': case 'demote': {
       const rank = order.rank; if (!(rank in RANK_LEVEL) || rank === 'ruler') return fail('invalid rank');
       if ((err = allowed(w, f, actorM, t, target, { rank }))) return fail(err);
@@ -321,15 +334,22 @@ export function issueOrder(w, factionId, order = {}) {
       return assign(w, f, ex, { type: 'reinforce', from: a.id, to: b.id, amount: Math.max(1, Math.floor(order.amount ?? a.garrison * 0.4)), remaining: Math.max(1, hops(w, a.id, b.id)) });
     }
     case 'raise_army': case 'march_army': case 'retreat_army': case 'disband_army': {
-      if ((err = allowed(w, f, actorM, 'reinforce'))) return fail(err); // only the ruler or a marshal commands armies
-      if (t === 'raise_army') return raiseArmy(w, f.id, { from: order.from, troops: order.amount, general: order.general });
-      const army = w.armies.get(order.army);
-      if (!army || army.faction !== f.id) return fail('not one of your armies');
+      const army = w.armies.get(order.army), mine = army?.faction === f.id;
+      if ((err = allowed(w, f, actorM, 'reinforce')) && !(mine && commands(f, actorM, army))) return fail(err); // the ruler, a marshal, the high commanders, or the general for their own army
+      if (t === 'raise_army') return raiseArmy(w, f.id, { from: order.from, troops: order.amount, general: order.general, escort: order.on === true });
+      if (!mine) return fail('not one of your armies');
       if (t === 'march_army') return marchArmy(w, army.id, order.to);
       if (t === 'retreat_army') return retreatArmy(w, army.id);
       return disbandArmy(w, army.id);
     }
-    default: return fail('unknown order');
+    default: {
+      if (UNIT_COMMANDS[t]) return actorM.jail ? fail('you are locked up') : UNIT_COMMANDS[t](w, f, actorM, order);
+      const d = IMPERIAL[t] ?? SECRETS[t] ?? COLONIAL[t]; if (!d) return fail('unknown order');
+      if (!f.empire && !d.any) return fail('your nation is not an empire');
+      if (actorM.jail) return fail('you are locked up');
+      if (!d.all && !isSovereign(w, f, actorM) && !(f.empire && d.who?.includes(actorM.office))) return fail('your office does not decide that');
+      return d.run(w, f, actorM, order);
+    }
   }
 }
 
@@ -373,7 +393,7 @@ export function stepHierarchy(w) {
   for (const f of w.factions.values()) {
     if (!f.members) continue;
     const sites = own(w, f);
-    computeMods(f);
+    computeMods(f); applyGovernment(w, f);
     const cap = memberCap(w, f);
     const auto = f.ai || f.bot;
     const loyaltyTarget = 0.5 * f.cohesion + 0.5 * f.justice;
@@ -387,7 +407,7 @@ export function stepHierarchy(w) {
       if (m.rank === 'governor') m.rebel = m.loyalty < 25 && f.cohesion < 40;
       if (m.job !== 'unassigned' && !m.jail) m.skill = Math.min(1, m.skill + 0.0004);
       if (m.order && !m.jail) runOrder(w, f, m);
-      if (m.kind === 'npc' && !m.jail && m.rank !== 'ruler') {
+      if (m.kind === 'npc' && !m.jail && m.rank !== 'ruler' && !minor(w, m)) {
         const p = 0.0035 * (m.job === 'unassigned' ? 1.6 : 1) * (0.5 + m.temper) * (1.3 - m.loyalty / 100) * (1 + Math.max(0, 55 - f.justice) * 0.01);
         if (w.rng.chance(p)) commitCrime(w, f, m, offenceFor(w, f, m));
       }
@@ -405,7 +425,8 @@ export function stepHierarchy(w) {
 // The AI ruler: staff the realm, assign work, give orders, and keep the law in step with how the realm is doing.
 function rule(w, f, sites) {
   const nSites = sites.length;
-  const free = f.members.filter((m) => m.rank !== 'ruler' && !m.jail);
+  const serves = (m) => m.house || m.office || m.colony || m.warden != null || m.mission != null; // the court has other work for them
+  const free = f.members.filter((m) => m.rank !== 'ruler' && !m.jail && !serves(m));
   // 1. Appoint officers: governors for big provinces, a marshal and a steward in larger states.
   const bestFor = (pred) => free.filter(pred).sort((a, b) => rankScore(b) - rankScore(a))[0];
   const govs = f.members.filter((m) => m.rank === 'governor');
@@ -420,7 +441,7 @@ function rule(w, f, sites) {
   for (const m of free) if (m.rank === 'recruit' && w.tick - m.joined > 60 && m.loyalty > 50) m.rank = 'member';
   for (const m of free) if (m.rank === 'member' && w.tick - m.joined > 200 && m.skill > 0.6 && m.loyalty > 60 && w.rng.chance(0.2)) m.rank = 'officer';
   // 2. Put idle people to work, in proportion to what this kind of ruler values.
-  const workers = f.members.filter((m) => RANK_LEVEL[m.rank] <= 2 && !m.jail);
+  const workers = f.members.filter((m) => RANK_LEVEL[m.rank] <= 2 && !m.jail && !serves(m));
   const have = {}; for (const m of workers) have[m.job] = (have[m.job] || 0) + 1;
   const wts = { ...JOB_WEIGHTS[f.archetype] };
   const atWarNow = [...w.wars.values()].some((x) => x.a === f.id || x.b === f.id);

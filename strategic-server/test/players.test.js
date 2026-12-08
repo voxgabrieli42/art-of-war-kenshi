@@ -152,3 +152,24 @@ test('the running server ends a season: archives the world, starts the next, and
     assert.match(out, /season 2 ends/); q.kill('SIGTERM'); await once(q, 'exit');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a player sees the government of their nation and commands it over HTTP, with their own key and only while they play', async () => {
+  const { players, join, ref } = setup(); join('Cao'); const w = ref.w, r = players.play(T1, { name: 'Cao', newName: 'Liu Bei', faction: { choice: 'found', name: 'Shu' } }), f = w.factions.get(r.character.faction.id);
+  const server = startMapServer({ getWorld: () => w, players, port: 0 }); await once(server, 'listening'); const base = `http://127.0.0.1:${server.address().port}`, key = (t) => ({ authorization: `Bearer ${t}` });
+  const order = async (o, t = T1, name = 'Cao') => { const x = await fetch(`${base}/v1/order`, { method: 'POST', headers: key(t), body: JSON.stringify({ name, order: o }) }); return { status: x.status, ...(await x.json()) }; };
+  const realm = async (t = T1, name = 'Cao') => { const x = await fetch(`${base}/v1/realm?name=${name}`, { headers: key(t) }); return { status: x.status, ...(await x.json()) }; };
+  try {
+    const a = await realm(); assert.equal(a.status, 200); assert.equal(a.you.name, 'Liu Bei'); assert.equal(a.nation.name, 'Shu'); assert.equal(a.empire, null); assert.ok(!a.you.may.includes('proclaim_empire'));
+    assert.equal((await realm(T2)).status, 403); assert.equal((await realm('x')).status, 401); assert.equal((await realm(T1, 'Nobody')).status, 409);
+    assert.match((await order({ type: 'proclaim_empire' })).order.reason, /at least 4/);
+    let n = 0; for (const s of w.sites) if (s.owner == null && n < 4) { s.owner = f.id; s.garrison = 20; n++; } reindex(w); assert.ok((await realm()).you.may.includes('proclaim_empire'));
+    assert.equal((await order({ type: 'proclaim_empire' }, T2)).status, 403); assert.equal((await order({ type: 'proclaim_empire', actor: 1 })).order.ok, true);
+    const b = await realm(); assert.equal(b.empire.dynasty, 'Bei'); assert.equal(b.you.style, 'Emperor'); assert.equal(b.empire.offices.length, 11);
+    assert.equal((await order({ type: 'issue_edict', edict: 'proclamation', text: 'Peace <b>to all</b>\u0007' })).order.ok, true); assert.equal(f.empire.edicts[0].text, 'Peace bto all/b', 'no markup reaches other players');
+    w.sites[f.capital].garrison = 60; f.treasury = 1000; const up = await order({ type: 'raise_army', from: f.capital, amount: 40, general: b.you.member, on: true }); assert.equal(up.order.ok, true, up.order.reason);
+    const army = (await realm()).armies[0]; assert.equal(army.type, 'battalion'); assert.equal(army.yours, true); assert.equal(army.units.reduce((x, u) => x + u.troops, 0), army.troops); assert.equal(army.general.title, 'Emperor');
+    assert.equal((await order({ type: 'unit_order', army: army.id, unit: army.units[0].id, order: 'flank' })).order.ok, true); assert.equal((await realm()).armies[0].units[0].order, 'flank');
+    assert.equal((await order(null)).status, 409); assert.equal(mapDocument(w).assets.find((x) => x.kind === 'army').unit, 'battalion');
+    w.accounts.get('kmp:Cao').online = false; assert.equal((await order({ type: 'delegate', on: false })).status, 409, 'nobody commands a sleeping nation');
+  } finally { server.close(); }
+});
