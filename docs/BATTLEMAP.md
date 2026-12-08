@@ -24,6 +24,14 @@ once the player is connected and still in the main menu:
 2. **Nation:** none, join one that takes players, or found one. With no free land left, a small border place of a big computer-led nation breaks away for the player.
 3. **World:** a new character gets the Multiplayer start; a known one loads its saved game.
 
+A player who comes back skips all of that: the last character played, if this computer has its saved game, enters the world after 6 seconds.
+Any click or key stops the count and shows the characters. It only happens on a new connection, not on returning to the main menu.
+
+**What the plugin adds to KenshiMP's menu.** SERVER BROWSER only notes the chosen server down and waits for the player to load a game;
+the plugin then presses JOIN GAME and CONNECT, and also REFRESH when the list opens. It finds the buttons by their fixed places in KenshiMP 0.3.3.
+KenshiMP also saves its settings to one file and reads another, so it always starts as "Player" on 127.0.0.1. The plugin takes the real server and
+name from KenshiMP's log (`KenshiOnline_<process>.log`) and writes `client.json`, the file KenshiMP does read. The installers write the first one.
+
 The game is saved 60 s after entering the world, then every 10 minutes, or with **Save now**. If the plugin does not recognise
 the game's executable, it shows what to do by hand instead.
 
@@ -89,7 +97,7 @@ only; the one RE_Kenshi starts has not been checked.
 
 - **Screen:** it hooks `IDXGISwapChain::Present`. A worker thread draws the picture in memory and the hook only copies it over the finished frame, without touching Ogre's Direct3D state. Frames with multisampling cannot be copied to; the log says so.
 - **Keys and mouse:** it filters DirectInput. The game never sees F1, and sees F6 as F1. While the map is open it sees no new key presses, clicks or wheel.
-- **Server:** the address KenshiMP last used (`%APPDATA%\KenshiMP\client*.json`), port 4043. To use another, put `server=host:port` in `KenshiAoW.cfg` next to the DLL.
+- **Server:** the one KenshiMP connected to in this session (its log), or else the last one (`%APPDATA%\KenshiMP\client*.json`), port 4043. To use another, put `server=host:port` in `KenshiAoW.cfg` next to the DLL.
 - **Entering the world:** new game, load and save are orders left in Kenshi's own save manager, on the game's own thread. The game carries them out as if they came from its menu.
 - **Log:** `KenshiAoW.log` next to the DLL.
 

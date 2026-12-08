@@ -1,6 +1,6 @@
 // Stands in for Kenshi in tests: a Direct3D 11 window that reads keys and mouse through buffered DirectInput, as OIS does,
 // and has an F1 handler like KenshiMP's. It loads the plugin as Ogre would and prints what "the game" gets to see.
-// Usage: host.exe plugin.dll[+another.dll] seconds [bgra|rgb10]
+// Usage: host.exe plugin.dll[+another.dll] seconds [bgra|rgb10|kmp]      kmp: also KenshiMP's menu, its log and its way of reading and saving settings
 #define WIN32_LEAN_AND_MEAN
 #define DIRECTINPUT_VERSION 0x0800
 #include <windows.h>
@@ -10,8 +10,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <initializer_list>
 #include <string>
+#include <vector>
+#include <nlohmann/json.hpp>
 
 static void say(const char* f, int a = 0, int b = 0) { std::printf(f, a, b); std::printf("\n"); std::fflush(stdout); }
 // ── a SaveManager with the shape of Kenshi's, for the plugin to find ──
@@ -114,8 +117,31 @@ static void kenshiLoop() { // what Kenshi does between frames
 
 static LRESULT CALLBACK gameProc(HWND h, UINT m, WPARAM w, LPARAM l) { if (m == WM_DESTROY) PostQuitMessage(0); return DefWindowProcA(h, m, w, l); }
 static WNDPROC g_game;
+// KenshiMP 0.3.3's menu, as in its native_menu.cpp and overlay.cpp: the same places, the same lines in the log, the same gaps.
+static struct Kmp {
+  bool on = false; int panel = 0; FILE* log = nullptr; std::string name = "Player", ip = "127.0.0.1"; int port = 27800; std::vector<std::string> list{"162.248.94.149:27800"}; // panel: 0 hidden, 1 buttons, 2 join, 3 browser
+  void line(const std::string& t) { std::fprintf(log, "[2026-12-08 12:00:00.000] [kenshi_online] [info] %s\n", t.c_str()); std::fflush(log); std::printf("KMP: %s\n", t.c_str()); std::fflush(stdout); }
+  void start() {
+    on = true; log = std::fopen(("KenshiOnline_" + std::to_string(GetCurrentProcessId()) + ".log").c_str(), "w"); std::ifstream f(std::string(std::getenv("APPDATA")) + "\\KenshiMP\\client.json"); const auto j = nlohmann::json::parse(f, nullptr, false);
+    if (j.is_object()) { name = j.value("playerName", name); ip = j.value("lastServer", ip); port = j.value("lastPort", port); list = j.value("favoriteServers", list); }
+    line("NativeHud: Chat: NetworkClient: Async connecting to 203.0.113.9:1..."); // somebody being funny in the chat
+  }
+  void click(HWND h, int px, int py) {
+    if (!panel) return;
+    RECT r; GetClientRect(h, &r); float x = (float(px) / r.right - 0.520312f) / 0.364062f, y = (float(py) / r.bottom - 0.138889f) / 0.768519f; auto in = [&](float a, float b, float c, float d) { return x >= a && x <= a + c && y >= b && y <= b + d; };
+    if (panel == 1) { if (in(0.1f, 0.25f, 0.8f, 0.09f)) { panel = 2; line("NativeMenu: JOIN GAME clicked (gameLoaded=false)"); } else if (in(0.1f, 0.49f, 0.8f, 0.09f)) { panel = 3; line("NativeMenu: SERVER BROWSER clicked"); } return; }
+    x = (x - 0.05f) / 0.9f; y = (y - 0.13f) / 0.75f;
+    if (panel == 2 && in(0.05f, 0.5f, 0.42f, 0.14f)) {
+      panel = 0; line("NativeMenu: Connecting to " + ip + ":" + std::to_string(port) + " as '" + name + "'"); line("NetworkClient: Async connecting to " + ip + ":" + std::to_string(port) + "..."); line("Overlay: Connection established, sending handshake as '" + name + "'"); std::ofstream("..\\online") << name;
+    } else if (panel == 3 && in(0.05f, 0.85f, 0.42f, 0.12f)) line("NativeMenu: REFRESH clicked");
+    else if (panel == 3) for (size_t i = 0; i < list.size() && i < 8; i++) if (in(0, 0.08f + float(i) * 0.085f, 1, 0.085f)) { // it does not connect: it waits for a saved game
+      const size_t c = list[i].find(':'); ip = list[i].substr(0, c); port = std::atoi(list[i].c_str() + c + 1); panel = 0; line("NativeMenu: Server row " + std::to_string(i) + " selected -> " + list[i] + " (queued auto-connect, load save to join)"); break;
+    }
+  }
+} g_kmp;
 static LRESULT CALLBACK kmpProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-  if (m == WM_KEYDOWN && w == VK_F1) { say("KMP menu"); return 0; }
+  if (m == WM_KEYDOWN && w == VK_F1) { say("KMP menu"); if (g_kmp.on) g_kmp.panel = g_kmp.panel ? 0 : 1; return 0; }
+  if (m == WM_LBUTTONDOWN && g_kmp.on) g_kmp.click(h, LOWORD(l), HIWORD(l));
   if (m == WM_LBUTTONDOWN) say("KMP click %d %d", LOWORD(l), HIWORD(l));
   return CallWindowProcA(g_game, h, m, w, l);
 }
@@ -123,7 +149,7 @@ static LRESULT CALLBACK kmpProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 int main(int argc, char** argv) {
   if (argc < 3) return 2;
   g_manager.local = text("save\\"); g_manager.user = text("C:\\nowhere\\kenshi\\save\\"); g_king.title = &g_king; volatile bool never = false; if (never) { quickKeys(); carryOut(); autoSave(); newGame(nullptr, nullptr); } // keep them in the program
-  DXGI_FORMAT fmt = DXGI_FORMAT_R8G8B8A8_UNORM; if (argc > 3) fmt = !std::strcmp(argv[3], "bgra") ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R10G10B10A2_UNORM;
+  DXGI_FORMAT fmt = DXGI_FORMAT_R8G8B8A8_UNORM; if (argc > 3 && !std::strcmp(argv[3], "kmp")) g_kmp.start(); else if (argc > 3) fmt = !std::strcmp(argv[3], "bgra") ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R10G10B10A2_UNORM;
   void (*stop[4])() = {}; int plugins = 0; // Ogre loads the plugins one after another, in the order of Plugins_x64.cfg
   for (char* name = std::strtok(argv[1], "+"); name && plugins < 4; name = std::strtok(nullptr, "+")) {
     HMODULE dll = LoadLibraryA(name); if (!dll) { say("cannot load the plugin (%d)", int(GetLastError())); return 1; }

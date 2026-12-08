@@ -14,8 +14,8 @@ build/KenshiAoW.dll: src/plugin.cpp $(HDRS)
 	$(WIN) -std=c++17 -O2 $(WARN) $(INC) -shared -static -s -o $@ src/plugin.cpp -ld3d11 -ldxgi -ldinput8 -ldxguid -lws2_32 -lshell32 -lbcrypt -luuid
 build/preview: src/preview.cpp $(HDRS)
 	g++ -std=c++17 -O2 -g $(WARN) $(INC) $(SAN) -o $@ src/preview.cpp
-build/host.exe: test/host.cpp
-	$(WIN) -std=c++17 -O1 $(WARN) -static -o $@ test/host.cpp -ld3d11 -ldxgi -ldinput8 -ldxguid -luuid -lgdi32
+build/host.exe: test/host.cpp build/inc/nlohmann
+	$(WIN) -std=c++17 -O1 $(WARN) $(INC) -static -o $@ test/host.cpp -ld3d11 -ldxgi -ldinput8 -ldxguid -luuid -lgdi32
 build/locate: test/locate.cpp src/locate.hpp ; @mkdir -p build
 	g++ -std=c++17 -O2 $(WARN) -o $@ test/locate.cpp
 preview: build/preview

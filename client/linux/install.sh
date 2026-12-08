@@ -28,6 +28,19 @@ remove_line() { # file line
   local t; t=$(mktemp); awk -v want="$2" '{ l=$0; sub(/\r$/, "", l); if (l != want) print }' "$1" > "$t"; cat "$t" > "$1"; rm -f "$t"
 }
 
+# KenshiMP starts as "Player" on 127.0.0.1 unless this file says otherwise. Later the plugin keeps it up to date (battlemap/src/plugin.cpp, remember).
+first_settings() {
+  local app="$kenshi/../../compatdata/233860/pfx/drive_c/users/steamuser/AppData/Roaming" server name="" n f
+  if [ ! -s "$here/server" ] || [ ! -d "$app" ] || [ -e "$app/KenshiMP/client.json" ]; then return 0; fi
+  server=$(head -1 "$here/server"); mkdir -p "$app/KenshiMP"
+  while IFS= read -r f; do # the name used before, if any
+    n=$(sed -n 's/^ *"playerName": *"\([A-Za-z0-9 ._-]*\)".*/\1/p' "$f" | head -1); if [ -n "$n" ] && [ "$n" != Player ]; then name=$n; break; fi
+  done < <(ls -t "$app/KenshiMP"/client_*.json 2>/dev/null)
+  if [ -z "$name" ]; then name="Player-$((RANDOM % 9000 + 1000))"; fi
+  printf '{ "playerName": "%s", "lastServer": "%s", "lastPort": %s, "favoriteServers": ["%s"], "masterServer": "" }\n' "$name" "${server%:*}" "${server##*:}" "$server" > "$app/KenshiMP/client.json"
+  echo "Server: $server   Your name there: $name (change it in JOIN GAME)"
+}
+
 if [ "$action" = install ]; then
   mkdir -p "$backup"
   for f in Plugins_x64.cfg data/mods.cfg "$layouts/Kenshi_MainMenu.layout"; do
@@ -42,7 +55,8 @@ if [ "$action" = install ]; then
   echo "Installed in: $kenshi"
   echo "Originals saved in: $backup"
   echo "In the game: F1 opens the Battle Map, F6 opens Kenshi's tutorial."
-  echo "To play: in the main menu press F1, Multiplayer, JOIN GAME. Once connected you choose a character and a nation."
+  first_settings
+  echo "To play: in the main menu click ART OF WAR, then JOIN GAME and CONNECT, or pick the server in SERVER BROWSER."
 else
   remove_line "$kenshi/Plugins_x64.cfg" "Plugin=KenshiMP.Core"
   remove_line "$kenshi/Plugins_x64.cfg" "Plugin=KenshiAoW"

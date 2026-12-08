@@ -33,7 +33,7 @@ int main(int argc, char** argv) {
   ui.show(2); Game g; g.can = true; ui.setGame(g); save("8-offline"); Lobby l = parseLobby(R"({"season":{"n":1,"secondsLeft":5400000},"player":{"name":"Cao Cao","online":true},"character":2,"most":8,"characters":[
     {"id":2,"name":"Cao Cao","save":"AoW-3fa2bc-2-Cao-Cao","faction":{"id":4,"name":"The Wei"},"rank":"ruler","title":"King","played":1},{"id":3,"name":"José Ñandú","save":"AoW-3fa2bc-3","faction":null},{"id":4,"name":"Bad","save":"..\\..\\x"},{"id":5,"name":"A very long name to see how it fits in the card, really long","save":"AoW-3fa2bc-5-A","faction":{"id":1,"name":"The Extraordinarily Long Confederation of the Southern Wastes"},"rank":"member"}]})");
   if (l.characters.size() != 3) { std::printf("a hostile save name was accepted\n"); return 1; }
-  l.characters[0].saved = true; ui.setLobby(l); save("9-characters");
+  l.characters[0].saved = true; ui.setLobby(l); save("9-characters"); if (!ui.canGoOn()) { std::printf("cannot go on with the last character\n"); return 1; } ui.seconds = 5; save("9b-going-on"); ui.seconds = 0; ui.draw(c);
   auto find = [&](int x0, int x1, int y0, int y1, auto want) { for (int y = y0; y < y1; y += 6) for (int x = x0; x < x1; x += 10) { const Action a = ui.press(x, y); if (want(a)) return true; } return false; };
   if (!find(W * 7 / 10, W, 150, 300, [&](Action) { return ui.typing(); })) { std::printf("no name field\n"); return 1; }
   for (uint32_t ch : std::initializer_list<uint32_t>{'Z', 'h', 'a', 'o', ' ', 'Y', 'u', 0xF1, 'n', 'x', 0x1F600, '<'}) ui.type(ch);

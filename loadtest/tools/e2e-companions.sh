@@ -25,4 +25,7 @@ check "the player was the host, and no bot took it" '[ "$(grep -c "overrides" ga
 check "they leave with the player" 'grep -q "the player left" said.txt' 'tail -3 said.txt'
 check "and take their characters with them" '[ "$(grep -c "despawned by .Companion" game.log)" = 15 ] && ! grep -q "Preserved .* for player .Companion" game.log' 'grep "Preserved\|despawned" game.log | tail -4'
 check "and wait for the next one" '[ "$(grep -c "waiting for a player" said.txt)" = 2 ]' 'tail -3 said.txt'
+echo '{"factions":[{"id":9,"name":"P","members":[{"name":"Menu Player","entities":0}]}]}' > player.json
+"$L/bin/kenshimp-swarm" --roster player.json --host "$host" --port "$P" --duration 14 > /dev/null & q=$!; pids+=($q); wait "$q"; sleep 22
+check "they also leave a player who never got past the main menu" '[ "$(grep -c "sending 15" said.txt)" = 2 ] && [ "$(grep -c "waiting for a player" said.txt)" = 3 ]' 'tail -5 said.txt'
 [ "$fail" = 0 ] && echo "all good" || exit 1

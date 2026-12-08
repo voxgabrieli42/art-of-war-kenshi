@@ -2,6 +2,7 @@
 // file: everything it copies is inside the .exe (build.sh puts it there). Double click asks; "install [folder]" and "uninstall [folder]" do not.
 // -municode defines UNICODE
 #include <windows.h>
+#include <shlobj.h>
 #include <bcrypt.h>
 #include <tlhelp32.h>
 #include <cstdio>
@@ -78,6 +79,21 @@ static std::string sha256(const std::string& d) {
     return x;
 }
 
+// KenshiMP starts as "Player" on 127.0.0.1 unless this file says otherwise. Later the plugin keeps it up to date (battlemap/src/plugin.cpp, remember).
+static void firstSettings() {
+    wchar_t app[MAX_PATH]; const std::string server = SERVER; const size_t c = server.rfind(':'); if (c == std::string::npos || FAILED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, app))) return;
+    const fs::path dir = fs::path(app) / L"KenshiMP", file = dir / L"client.json"; std::error_code e; fs::create_directories(dir, e); if (fs::exists(file, e)) return;
+    std::string name; fs::file_time_type best{}; // the name used before, if any
+    for (const auto& f : fs::directory_iterator(dir, e)) {
+        const std::wstring n = f.path().filename().wstring(); if (n.rfind(L"client_", 0) != 0 || f.path().extension() != L".json") continue;
+        const std::string t = readAll(f.path()); std::smatch m; const auto at = f.last_write_time(e);
+        if (std::regex_search(t, m, std::regex("\"playerName\": *\"([A-Za-z0-9 ._-]+)\"")) && m[1] != "Player" && (name.empty() || at > best)) { name = m[1]; best = at; }
+    }
+    if (name.empty()) name = "Player-" + std::to_string(1000 + GetTickCount64() / 16 % 9000);
+    const std::string j = "{ \"playerName\": \"" + name + "\", \"lastServer\": \"" + server.substr(0, c) + "\", \"lastPort\": " + server.substr(c + 1) + ", \"favoriteServers\": [\"" + server + "\"], \"masterServer\": \"\" }\r\n";
+    writeAll(file, j.data(), j.size()); say("\nServidor: " + server + "\nTu nombre allí: " + name + " (puedes cambiarlo en JOIN GAME)");
+}
+
 static void install(const fs::path& k) {
     const fs::path backup = k / L"KenshiMP_backup"; std::error_code e; fs::create_directories(backup, e);
     for (const wchar_t* f : {L"Plugins_x64.cfg", L"data\\mods.cfg", L"data\\gui\\layout\\Kenshi_MainMenu.layout"}) {
@@ -94,7 +110,8 @@ static void install(const fs::path& k) {
     addLine(k / L"data" / L"mods.cfg", "kenshi-online.mod"); addLine(k / L"data" / L"__mods.list", "kenshi-online");
     say("\nInstalado en: " + utf8(k.wstring()) + "\nCopia de los originales: " + utf8(backup.wstring()));
     if (sha256(readAll(k / L"kenshi_x64.exe")) != EXE_SHA256) say("\nAviso: este Kenshi no es el 1.0.68 de Steam con el que se probó el mod. Puede que haya que abrir la partida a mano.");
-    say("\nPara jugar: en el menú principal de Kenshi, F1 > Multijugador > JOIN GAME.\nCada jugador necesita un nombre distinto.");
+    firstSettings();
+    say("\nPara jugar: en el menú principal de Kenshi, pulsa ART OF WAR. Después, JOIN GAME y CONNECT, o elige el servidor en SERVER BROWSER.\nCada jugador necesita un nombre distinto.");
 }
 static void uninstall(const fs::path& k) {
     removeLine(k / L"Plugins_x64.cfg", "Plugin=KenshiMP.Core"); removeLine(k / L"Plugins_x64.cfg", "Plugin=KenshiAoW");
@@ -107,7 +124,7 @@ static void uninstall(const fs::path& k) {
 }
 
 int wmain(int argc, wchar_t** argv) {
-    SetConsoleOutputCP(CP_UTF8); SetConsoleTitleW(L"Art of War Kenshi");
+    SetConsoleOutputCP(CP_UTF8); SetConsoleTitleW(L"Art Of War");
     const bool ask = argc < 2; int code = 0; std::wstring action = ask ? L"" : argv[1];
     auto line = [] { std::wstring s; wchar_t b[1024]; DWORD n = 0; if (ReadConsoleW(GetStdHandle(STD_INPUT_HANDLE), b, 1023, &n, nullptr)) s.assign(b, n); while (!s.empty() && wcschr(L"\r\n \"", s.back())) s.pop_back(); while (!s.empty() && wcschr(L" \"", s[0])) s.erase(0, 1); return s; };
     try {
@@ -116,7 +133,7 @@ int wmain(int argc, wchar_t** argv) {
         if (k.empty() && ask) { say("No encuentro Kenshi. En Steam: clic derecho en Kenshi > Administrar > Ver archivos locales.\nCopia la ruta de esa carpeta, pégala aquí y pulsa Enter:"); k = line(); }
         if (k.empty() || !isKenshi(k)) throw Fail{"No encuentro kenshi_x64.exe en la carpeta de Kenshi."};
         if (!fs::exists(k / L"Plugins_x64.cfg")) throw Fail{"Falta Plugins_x64.cfg: esta copia de Kenshi no parece completa."};
-        if (ask) { say("Art of War Kenshi\n\nKenshi está en: " + utf8(k.wstring()) + "\n\nPulsa Enter para instalar o actualizar, o escribe Q y Enter para quitar el mod:"); const std::wstring a = line(); action = a == L"q" || a == L"Q" ? L"uninstall" : L"install"; }
+        if (ask) { say("Art Of War\n\nKenshi está en: " + utf8(k.wstring()) + "\n\nPulsa Enter para instalar o actualizar, o escribe Q y Enter para quitar el mod:"); const std::wstring a = line(); action = a == L"q" || a == L"Q" ? L"uninstall" : L"install"; }
         if (running()) throw Fail{"Kenshi está abierto. Ciérralo y vuelve a intentarlo."};
         if (action == L"install") install(k); else uninstall(k);
     } catch (const Fail& f) { say("\n" + f.text); code = 1; } catch (const std::exception& x) { say(std::string("\nError: ") + x.what()); code = 1; }

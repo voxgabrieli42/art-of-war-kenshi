@@ -36,6 +36,10 @@ class Ui {
     if (cp < 128) s += char(cp); else { s += char(0xC0 | cp >> 6); s += char(0x80 | (cp & 63)); }
   }
   std::string order; // what Action::Play asks the server for, as JSON
+  int seconds = 0; // until the game goes on with the last character by itself; 0: the player chooses
+  const Character* last() const { for (const Character& c : lobby.characters) if (c.id == lobby.character) return &c; return nullptr; }
+  bool canGoOn() const { const Character* c = last(); return c && c->saved && lobby.known && lobby.online && !lobby.busy && lobby.error.empty() && game.can && game.menu && !game.entering && !game.stuck && tab == 2; }
+  Action goOn() { if (!canGoOn()) return Action::None; const Character* c = last(); chosen = c->id; return play(c->faction.empty() ? "none" : "keep", -1); }
   void pick(int faction) { selFaction = faction; stale = true; }
   bool dragging() const { return drag; }
 
@@ -143,7 +147,7 @@ class Ui {
   void header(Canvas& c) {
     c.fill({0, 0, W, u(52)}, rgb(PANEL)); c.fill({0, u(52) - 1, W, 1}, rgb(LINE));
     c.circle(float(u(26)), float(u(26)), float(u(6)), rgb(RED)); c.ring(float(u(26)), float(u(26)), float(u(11)), std::max(1.f, s * 1.6f), rgb(RED, 0.5f));
-    int x = c.text(u(46), u(14), "BATTLE MAP", u(18), rgb(TEXT), true) + u(8); x = c.text(x, u(18), "Art of War", u(13), rgb(DIM)) + u(26);
+    int x = c.text(u(46), u(14), "ART OF WAR", u(18), rgb(TEXT), true) + u(26);
     const char* names[] = {t("Battle Map", "Mapa de batalla"), t("Factions", "Facciones"), t("Play", "Jugar"), t("Multiplayer", "Multijugador")};
     for (int i = 0; i < 4; i++) {
       const int w = c.textWidth(names[i], u(14), true) + u(28); const Rect r{x, u(9), w, u(34)}; const bool sel = i == tab;
@@ -213,6 +217,10 @@ class Ui {
     if (!lobby.known || !lobby.online) {
       message(c, in, t("You are not connected", "No estás conectado"), {!lobby.error.empty() ? t.refusal(lobby.code, lobby.error) : t("Join a server: this screen opens by itself afterwards.", "Únete a un servidor: después esta pantalla se abre sola.")});
       button(c, mid, t("Join a server", "Unirse a un servidor"), true, [] { return Action::Multiplayer; }); return;
+    }
+    if (const Character* l = last(); l && seconds > 0) {
+      message(c, in, t("Entering as ", "Entrando como ") + l->name, {(l->faction.empty() ? std::string(t("No nation", "Sin nación")) : l->faction) + " · " + std::to_string(seconds) + " s"});
+      button(c, mid, t("Enter now", "Entrar ya"), true, [this] { return goOn(); }); button(c, {mid.x, mid.y + u(54), mid.w, mid.h}, t("Choose another character", "Elegir otro personaje"), false, [] { return Action::None; }); return;
     }
     const bool fresh = chosen < 0; const Character* h = who(); const std::string name = fresh ? heroName : h ? h->name : "";
     c.text(in.x, in.y, step == 0 ? t("Who are you?", "¿Quién eres?") : std::string(t("The nation of ", "La nación de ")) + name, u(24), rgb(TEXT), true);

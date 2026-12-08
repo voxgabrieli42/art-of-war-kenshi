@@ -24,5 +24,7 @@ while true; do
   echo "waiting for a player..."; who=""; while [ -z "$who" ]; do who=$(online || true); [ -n "$who" ] || sleep 3; done
   echo "$who is in: sending $n"
   bin/kenshimp-swarm --roster "$r" --host "$host" --port "$port" --duration 86400 --ramp 1 --follow > >(node -e "$show") & bots=$!
+  # The bots leave when the character they follow does. A player who leaves from the main menu never had one, so ask the server too.
+  gone=0; while kill -0 "$bots" 2>/dev/null; do sleep 3; if [ -n "$(online || true)" ]; then gone=0; elif [ $((++gone)) -ge 4 ]; then echo "nobody left"; kill "$bots" 2>/dev/null || true; break; fi; done
   wait "$bots" || true; bots=""; sleep 3
 done

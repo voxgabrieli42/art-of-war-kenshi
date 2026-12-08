@@ -16,9 +16,9 @@ import { Bridge, PROTOCOL, proofFor } from '$PWD/../../strategic-server/src/brid
 import { Players, ensureSeason } from '$PWD/../../strategic-server/src/players.js';
 const w = run(createWorld({ seed: 4, startFactions: 6, bots: 12 }), 700), key = 'ab'.repeat(32), sent = []; ensureSeason(w); setInterval(() => step(w), 3000);
 const bridge = new Bridge({ getWorld: () => w, key }), s = bridge.connect({ send: (m) => sent.push(m), close() {} }); bridge.receive(s, { t: 'auth', v: PROTOCOL, id: 'g', proof: proofFor(key, sent[0].nonce, 'g') });
-let on = false; setInterval(() => { // the player is connected while the file "online" exists
-  bridge.receive(s, { t: 'ping' }); const now = fs.existsSync('$w/online'); if (now === on) return;
-  on = now; bridge.receive(s, on ? { t: 'player_join', uid: 'kmp:Tester', name: 'Tester', x: 0, z: 0 } : { t: 'player_leave', uid: 'kmp:Tester' });
+let on = ''; setInterval(() => { // a player is connected while the file "online" exists; it may say who
+  bridge.receive(s, { t: 'ping' }); const now = fs.existsSync('$w/online') ? fs.readFileSync('$w/online', 'utf8') || 'Tester' : ''; if (now === on) return;
+  if (on) bridge.receive(s, { t: 'player_leave', uid: 'kmp:' + on }); on = now; if (on) bridge.receive(s, { t: 'player_join', uid: 'kmp:' + on, name: on, x: 0, z: 0 });
 }, 200);
 startMapServer({ getWorld: () => w, players: new Players({ getWorld: () => w, bridge }), port: $port });
 EOF
@@ -52,7 +52,7 @@ for format in $formats; do
     mark; xdotool keydown w; sleep 0.3; xdotool key F1; sleep 1; xdotool keyup w; sleep 0.5; hasnt "a key held back stays held back" "game key 17"; colour "F1 closes the map" 800 5 "$game" 1
     mark; xdotool keydown s; sleep 0.3; xdotool key F1; sleep 0.8; xdotool keyup s; sleep 0.5; has "a key pressed before the map opened is released for the game" "game key 31 0"
     mark; xdotool key Escape; sleep 1; hasnt "Escape is not passed on" "game key 1 "; colour "Escape closes the map" 800 5 "$game" 1
-    xdotool key F1; sleep 1.5; mark; xdotool mousemove 610 24; sleep 0.3; xdotool click 1; sleep 1; has "the Multiplayer tab opens KenshiMP's menu" "KMP menu"; colour "and closes the map" 800 5 "$game" 1
+    xdotool key F1; sleep 1.5; mark; xdotool mousemove 560 24; sleep 0.3; xdotool click 1; sleep 1; has "the Multiplayer tab opens KenshiMP's menu" "KMP menu"; colour "and closes the map" 800 5 "$game" 1
     mark; xdotool mousemove 500 500 click 1; sleep 0.5; has "afterwards the game gets its clicks back" "game button 0 1"
   fi
   kill "$host" 2>/dev/null || true; wineserver -k 2>/dev/null || true; wait "$host" 2>/dev/null || true
@@ -60,7 +60,7 @@ done
 
 me() { curl -s -H "Authorization: Bearer $(cat "$app"/KenshiMP/aow-*.key)" "http://127.0.0.1:$port/v1/me?name=Tester"; }
 until_() { for _ in $(seq "$3"); do if news | grep -qE -- "$2"; then ok "$1"; return; fi; sleep 0.5; done; bad "$1 (wanted '$2', got: $(news | tr '\n' ';'))"; }
-start() { : > "$log"; (cd "$w/game" && exec wine host.exe KenshiAoW.dll "$1" >> out.txt 2>/dev/null) & host=$!; pids+=($host); for _ in $(seq 100); do grep -q running "$log" && break; sleep 0.3; done; sleep 5; }
+start() { : > "$log"; (cd "$w/game" && exec wine host.exe KenshiAoW.dll "$@" >> out.txt 2>/dev/null) & host=$!; pids+=($host); for _ in $(seq 100); do grep -q running "$log" && break; sleep 0.3; done; sleep 5; }
 halt() { echo "-- plugin log"; tr -d '\r' < "$w/game/KenshiAoW.log"; kill "$host" 2>/dev/null || true; wineserver -k 2>/dev/null || true; wait "$host" 2>/dev/null || true; }
 
 echo "== joining with a new character"; start 120; mark; colour "offline: nothing opens by itself" 800 5 "$game" 1
@@ -75,6 +75,18 @@ until_ "Save now saves under the character's own name" "^SAVE AoW-[0-9a-f]{6}-[0
 save=$(tr -d '\r' < "$log" | sed -n 's/^SAVE //p' | head -1)
 
 echo "== coming back with the same character"; rm -f "$w/online"; sleep 1; touch "$w/online"; start 140; for _ in $(seq 20); do [ "$(pixel 800 5)" = "$panel" ] && break; sleep 0.5; done; sleep 2; import -window root "$out/join-6-back.png"
-mark; xdotool mousemove 500 160 click 1; until_ "the saved game is loaded" "^LOAD $save$" 20; hasnt "and no new one is started" "NEW GAME"
+mark; until_ "the saved game is loaded by itself, without a click" "^LOAD $save$" 20; hasnt "and no new one is started" "NEW GAME"
 mark; until_ "it saves by itself after a minute" "^SAVE $save$" 150; halt
+
+echo "== with KenshiMP's own menu, whose settings file is out of date"; rm -f "$w/online"; sleep 1; json="$app/KenshiMP/client.json"
+echo '{"playerName":"Old Name","lastServer":"192.0.2.1"}' > "$app/KenshiMP/client_99.json"; echo '{"playerName":"Second","lastServer":"192.0.2.1","favoriteServers":["162.248.94.149:27800","198.51.100.7:27801"]}' > "$json"; sleep 1; touch "$app/KenshiMP/client_99.json"
+at() { awk -v x="$1" -v y="$2" -v s="${3:-}" 'BEGIN { if (s) { x = 0.05 + x * 0.9; y = 0.13 + y * 0.75 } printf "%d %d", (0.520312 + x * 0.364062) * 1600, (0.138889 + y * 0.768519) * 900 }'; }
+start 100 kmp; xdotool key F1; sleep 1.5; xdotool mousemove 560 24; sleep 0.3; xdotool click 1; sleep 1; mark; xdotool mousemove $(at 0.5 0.535) click 1; sleep 1; has "the server browser refreshes by itself" "KMP: NativeMenu: REFRESH clicked"
+mark; xdotool mousemove $(at 0.5 0.2 sub) click 1; until_ "a click on a server connects to it" "^KMP: NetworkClient: Async connecting to 198.51.100.7:27801" 10
+for _ in $(seq 24); do [ "$(pixel 800 5)" = "$panel" ] && break; sleep 0.5; done; colour "and the Play screen opens, under the name really used" 800 5 "$panel" 1; sleep 2; import -window root "$out/join-7-browser.png"
+if grep -q "connected as Second" "$w/game/KenshiAoW.log"; then ok "the plugin knows the name"; else bad "the plugin knows the name"; fi; if grep -q "203.0.113" "$w/game/KenshiAoW.log" "$json"; then bad "a chat line is not a connection"; else ok "a chat line is not a connection"; fi
+if node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1]));process.exit(j.playerName==="Second"&&j.lastServer==="198.51.100.7"&&j.lastPort===27801&&j.favoriteServers.join()==="198.51.100.7:27801"&&j.masterServer===""?0:1)' "$json"; then ok "KenshiMP will start with this name and server next time"; else bad "KenshiMP will start with this name and server next time ($(cat "$json"))"; fi
+halt; echo "== the same player again, with JOIN GAME"; start 60 kmp; sleep 3; colour "still online from the last session: nothing opens yet" 800 5 "$game" 1
+xdotool key F1; sleep 1.5; xdotool mousemove 560 24; sleep 0.3; xdotool click 1; sleep 1; mark; xdotool mousemove $(at 0.5 0.295) click 1; sleep 0.6; xdotool mousemove $(at 0.26 0.57 sub) click 1; until_ "JOIN GAME has the server and the name filled in" "^KMP: NativeMenu: Connecting to 198.51.100.7:27801 as 'Second'" 10
+for _ in $(seq 24); do [ "$(pixel 800 5)" = "$panel" ] && break; sleep 0.5; done; colour "and the Play screen opens" 800 5 "$panel" 1; halt
 [ "$fails" = 0 ] && echo "all good; screenshots in $out" || { echo "$fails failed"; exit 1; }

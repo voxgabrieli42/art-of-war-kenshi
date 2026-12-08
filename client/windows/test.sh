@@ -14,12 +14,18 @@ cp -r "$k" "$t/before"; run() { wine "$exe" "$@" 2>/dev/null | tr -d '\r'; }
 check "without Steam it says so and changes nothing" '! run install > "$t/o" && grep -q "No encuentro" "$t/o" && diff -r "$t/before" "$k"' 'cat "$t/o"'
 wine reg add 'HKCU\Software\Valve\Steam' /v SteamPath /d 'c:/program files (x86)/steam' /f > /dev/null 2>&1
 check "it finds Kenshi in a second library, with spaces and accents" 'run install > "$t/o" && grep -q "Instalado en: .*Ángel" "$t/o"' 'cat "$t/o"'
+app=$(find "$c/users" -type d -path '*AppData/Roaming' | head -1); json="$app/KenshiMP/client.json"; server=$(head -1 "$src/server" 2>/dev/null || true)
+if [ -n "$server" ]; then
+  check "KenshiMP starts with the server and a name of its own" 'node -e "const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1]));process.exit(j.lastServer+\":\"+j.lastPort===process.argv[2]&&j.favoriteServers[0]===process.argv[2]&&/^Player-[0-9]{4}$/.test(j.playerName)?0:1)" "$json" "$server"' 'cat "$json"'
+  rm "$json"; echo '{ "playerName": "Cao Cao", "lastPort": 1 }' > "$app/KenshiMP/client_7.json"; echo '{ "playerName": "Player" }' > "$app/KenshiMP/client_8.json"; run install > /dev/null
+  check "a name used before is kept" 'grep -q "\"Cao Cao\"" "$json"' 'cat "$json"'; cp "$json" "$t/json"; echo '{ "playerName": "Other" }' > "$app/KenshiMP/client_9.json"
+fi
 check "every file arrives whole" '(cd "$src/files" && find . -type f -exec sha256sum {} +) | (cd "$k" && sha256sum -c --quiet)'
 check "the licences arrive" '[ "$(ls "$k/KenshiAoW_licenses" | wc -l)" = 2 ]'
 check "the plugins are on lines of their own" '[ "$(tr -d "\r" < "$k/Plugins_x64.cfg" | tail -3 | paste -sd,)" = "Plugin=RenderSystem_Direct3D11_x64,Plugin=KenshiMP.Core,Plugin=KenshiAoW" ]' 'cat "$k/Plugins_x64.cfg"'
 check "the mod list keeps its accent and line endings" 'cmp "$k/data/mods.cfg" <(printf "Espada del Le\xf3n.mod\nOtro.mod\nkenshi-online.mod\n")' 'xxd "$k/data/mods.cfg"'
 check "an unknown Kenshi gets a warning" 'grep -q "no es el 1.0.68" "$t/o"'
-cp -r "$k" "$t/once"; run install > /dev/null; check "installing twice changes nothing" 'diff -r "$t/once" "$k"'
+cp -r "$k" "$t/once"; run install > /dev/null; check "installing twice changes nothing" 'diff -r "$t/once" "$k" && { [ -z "$server" ] || cmp "$t/json" "$json"; }'
 check "nothing temporary is left" '! find "$k" -name "*.aow-new" | grep .'
 printf '#include <windows.h>\nint main() { Sleep(20000); }\n' > "$t/s.c"; x86_64-w64-mingw32-gcc -o "$t/kenshi_x64.exe" "$t/s.c"; wine "$t/kenshi_x64.exe" 2>/dev/null & s=$!; sleep 3
 check "it refuses while Kenshi is open" '! run uninstall > "$t/o" && grep -q "está abierto" "$t/o" && diff -r "$t/once" "$k"' 'cat "$t/o"'

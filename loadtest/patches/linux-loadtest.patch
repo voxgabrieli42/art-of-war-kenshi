@@ -68,7 +68,6 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Common/src/config.cpp src/Kenshi
  bool ClientConfig::Load(const std::string& path) {
      std::ifstream file(path);
      if (!file.is_open()) return false;
-Only in src/KenshiMP.Server: interest_policy.h
 diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/main.cpp src/KenshiMP.Server/main.cpp
 --- ../research/NerChyS_Kenshi_mp/KenshiMP.Server/main.cpp	2026-12-08 04:58:21.879074459 +0000
 +++ src/KenshiMP.Server/main.cpp	2026-12-08 05:06:40.457292081 +0000
@@ -86,7 +85,7 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/main.cpp src/KenshiMP.Ser
  
 diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp src/KenshiMP.Server/server.cpp
 --- ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp	2026-12-08 04:58:21.880074475 +0000
-+++ src/KenshiMP.Server/server.cpp	2026-12-08 10:41:56.381215566 +0000
++++ src/KenshiMP.Server/server.cpp	2026-12-08 12:48:30.533516079 +0000
 @@ -1,4 +1,5 @@
  #include "server.h"
 +#include "interest_policy.h"
@@ -204,17 +203,18 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp src/KenshiMP.S
              }
          }
      }
-@@ -969,6 +1013,9 @@
+@@ -969,6 +1013,10 @@
      std::string message;
      if (!reader.ReadString(message)) return;
      if (message.empty()) return;
 +#ifdef AOW_BRIDGE
 +    if (AowChat(player, message)) return; // /aow commands go to the strategic server, not to other players
++    if (message[0] != '\x01') for (char& c : message) if (static_cast<unsigned char>(c) < 32 || c == 127) c = ' '; // clients write chat to the log their plugin reads: one message, one line
 +#endif
  
      if (message[0] != '\x01')  // \x01-prefixed = hidden data (appearance sync)
      spdlog::info("[Chat] {}: {}", player.name, message);
-@@ -1041,6 +1088,57 @@
+@@ -1041,6 +1089,57 @@
  }
  
  void GameServer::BroadcastPositions() {
@@ -272,7 +272,7 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp src/KenshiMP.S
      // Collect all entity positions and broadcast to relevant players
      // (zone-based interest management)
      for (auto& [playerId, player] : m_players) {
-@@ -1077,7 +1175,13 @@
+@@ -1077,7 +1176,13 @@
              writer.WriteRaw(&pos, sizeof(pos));
          }
  
@@ -287,7 +287,7 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp src/KenshiMP.S
          if (!pkt) {
              spdlog::error("Failed to create packet ({} bytes)", writer.Size());
              continue;
-@@ -1099,6 +1203,16 @@
+@@ -1099,6 +1204,16 @@
  }
  
  void GameServer::BroadcastHostAssignment() {
@@ -304,7 +304,7 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp src/KenshiMP.S
      PacketWriter writer;
      writer.WriteHeader(MessageType::S2C_HostAssignment);
      MsgHostAssignment msg{};
-@@ -1205,6 +1319,7 @@
+@@ -1205,6 +1320,7 @@
      entity.id = serverId;
      entity.type = static_cast<EntityType>(type);
      entity.owner = player.id;
@@ -312,7 +312,7 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp src/KenshiMP.S
      entity.position = Vec3(px, py, pz);
      entity.rotation = Quat::Decompress(compQuat);
      entity.templateId = templateId;
-@@ -1497,6 +1612,11 @@
+@@ -1497,6 +1613,11 @@
  }
  
  PlayerID GameServer::NextPlayerId() {
@@ -324,7 +324,7 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp src/KenshiMP.S
      return m_nextPlayerId++;
  }
  
-@@ -1538,6 +1658,10 @@
+@@ -1538,6 +1659,10 @@
          m_timeOfDay = loadedTime;
          m_weatherState = loadedWeather;
          m_nextEntityId = loadedNextId;
@@ -335,7 +335,7 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp src/KenshiMP.S
          spdlog::info("GameServer: Loaded world from '{}' ({} entities, {} saved players, time={:.2f})",
                       savePath, m_entities.size(), m_savedPlayers.size(), m_timeOfDay);
      } else {
-@@ -1976,6 +2100,12 @@
+@@ -1976,6 +2101,12 @@
  
      // Mark entity as dead on the server so future attacks are rejected
      it->second.alive = false;
@@ -348,7 +348,7 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp src/KenshiMP.S
  
      spdlog::info("GameServer: Player '{}' reports entity {} death (killer={}, reporter={})",
                   player.name, msg.entityId, msg.killerId,
-@@ -2503,4 +2633,73 @@
+@@ -2503,4 +2634,73 @@
      return count;
  }
  
@@ -461,7 +461,6 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.h src/KenshiMP.Ser
      ENetHost* m_host = nullptr;
      ServerConfig m_config;
      std::unordered_map<PlayerID, ConnectedPlayer> m_players;
-Only in src/KenshiMP.Server: upnp_stub.cpp
 diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/world_persistence.cpp src/KenshiMP.Server/world_persistence.cpp
 --- ../research/NerChyS_Kenshi_mp/KenshiMP.Server/world_persistence.cpp	2026-12-08 04:58:21.881074491 +0000
 +++ src/KenshiMP.Server/world_persistence.cpp	2026-12-08 05:06:40.458292085 +0000

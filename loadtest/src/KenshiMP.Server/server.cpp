@@ -1015,6 +1015,7 @@ void GameServer::HandleChatMessage(ConnectedPlayer& player, PacketReader& reader
     if (message.empty()) return;
 #ifdef AOW_BRIDGE
     if (AowChat(player, message)) return; // /aow commands go to the strategic server, not to other players
+    if (message[0] != '\x01') for (char& c : message) if (static_cast<unsigned char>(c) < 32 || c == 127) c = ' '; // clients write chat to the log their plugin reads: one message, one line
 #endif
 
     if (message[0] != '\x01')  // \x01-prefixed = hidden data (appearance sync)

@@ -218,10 +218,11 @@ Without `AOW_BRIDGE_KEYFILE` the bridge stays off. `AOW_BRIDGE_HOST` defaults to
 Tried under Proton: Kenshi starts, connects, and F1 opens the map. Not yet tried in a real game: choosing a character and entering the world from the Play tab.
 
 1. On the server: `cd loadtest && tools/fetch-vendor.sh && make V=aow AOW=1 MAXP=16 && tools/play.sh`.
-2. On the server: `client/linux/pack.sh` creates `~/kenshi-client` (the published KenshiMP 0.3.3 client, hash-checked, plus an installer).
+2. On the server: `SERVER=<private address>:27800 client/linux/pack.sh` creates `~/kenshi-client` (the published KenshiMP 0.3.3 client, hash-checked and shown as "Art Of War" by `rename.py`, plus an installer).
 3. On the gaming PC: copy that folder over and run `bash kenshi-client/install.sh` with Kenshi closed. `install.sh uninstall` undoes it.
    On Windows: `client/windows/build.sh` makes one `ArtOfWarKenshi.exe` from that folder; double click installs or removes. `client/windows/test.sh` tests it under Wine.
-4. In Kenshi's main menu: F1, the Multiplayer tab, JOIN GAME, the server's private address, port 27800. Once connected, the Play screen opens: pick a character and a nation (`docs/BATTLEMAP.md`).
+   KenshiMP needs Kenshi 1.0.68 and RE_Kenshi runs 1.0.65: with RE_Kenshi installed, add `--norekenshi` to the launch options in Steam.
+4. In Kenshi's main menu: ART OF WAR, then JOIN GAME and CONNECT, or the server in SERVER BROWSER. Once connected, the Play screen opens: pick a character and a nation (`docs/BATTLEMAP.md`).
 5. Press Enter to chat and type `!aow help`.
 6. To see other players without other people: on the server, `loadtest/tools/companions.sh 3`. Once you are in the world and start walking, three bots follow your path.
 
