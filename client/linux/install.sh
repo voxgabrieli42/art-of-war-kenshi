@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install or remove the KenshiMP client in a Linux (Steam/Proton) copy of Kenshi. Same steps as the Windows installer.
+# Install or remove the KenshiMP client and the Battle Map (F1) in a Linux (Steam/Proton) copy of Kenshi. The KenshiMP steps are those of its Windows installer.
 # Usage: install.sh [install|uninstall] [Kenshi folder]
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); action=${1:-install}; kenshi=${2:-}
@@ -36,15 +36,18 @@ if [ "$action" = install ]; then
   done
   cp -r "$here/files/." "$kenshi/"
   add_line "$kenshi/Plugins_x64.cfg" "Plugin=KenshiMP.Core"
+  add_line "$kenshi/Plugins_x64.cfg" "Plugin=KenshiAoW"
   add_line "$kenshi/data/mods.cfg" "kenshi-online.mod"
   add_line "$kenshi/data/__mods.list" "kenshi-online"
   echo "Installed in: $kenshi"
   echo "Originals saved in: $backup"
+  echo "In the game: F1 opens the Battle Map, F6 opens Kenshi's tutorial."
 else
   remove_line "$kenshi/Plugins_x64.cfg" "Plugin=KenshiMP.Core"
+  remove_line "$kenshi/Plugins_x64.cfg" "Plugin=KenshiAoW"
   remove_line "$kenshi/data/mods.cfg" "kenshi-online.mod"
   remove_line "$kenshi/data/__mods.list" "kenshi-online"
-  rm -f "$kenshi/KenshiMP.Core.dll" "$kenshi/$layouts/Kenshi_MultiplayerPanel.layout" "$kenshi/$layouts/Kenshi_MultiplayerHUD.layout" "$kenshi/mods/kenshi-online/kenshi-online.mod"
+  rm -f "$kenshi/KenshiAoW.dll" "$kenshi/KenshiAoW.log" "$kenshi/KenshiMP.Core.dll" "$kenshi/$layouts/Kenshi_MultiplayerPanel.layout" "$kenshi/$layouts/Kenshi_MultiplayerHUD.layout" "$kenshi/mods/kenshi-online/kenshi-online.mod"
   rmdir "$kenshi/mods/kenshi-online" 2>/dev/null || true
   if [ -f "$backup/Kenshi_MainMenu.layout.bak" ]; then cp -p "$backup/Kenshi_MainMenu.layout.bak" "$kenshi/$layouts/Kenshi_MainMenu.layout"; fi
   echo "Removed from: $kenshi   (the originals are still in $backup)"

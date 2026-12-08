@@ -220,7 +220,7 @@ Not yet tried in a real game: the client mod is only verified by its authors on 
 1. On the server: `cd loadtest && tools/fetch-vendor.sh && make V=aow AOW=1 MAXP=16 && tools/play.sh`.
 2. On the server: `client/linux/pack.sh` creates `~/kenshi-client` (the published KenshiMP 0.3.3 client, hash-checked, plus an installer).
 3. On the gaming PC: copy that folder over and run `bash kenshi-client/install.sh` with Kenshi closed. `install.sh uninstall` undoes it.
-4. In Kenshi: New Game, the **Multiplayer** start, wait about 90 s, then F1, JOIN GAME, the server's private address, port 27800.
+4. In Kenshi: New Game, the **Multiplayer** start, wait about 90 s, then F1, the Multiplayer tab, JOIN GAME, the server's private address, port 27800.
 5. Press Enter to chat and type `!aow help`.
 
 Faction relations sent by the server have **no effect in the game yet**: this client version disables its `FactionRelation` hook because the

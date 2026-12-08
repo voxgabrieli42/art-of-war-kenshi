@@ -6,6 +6,7 @@ import { createWorld, step, snapshot, courtOf, issueOrder } from './sim.js';
 import { saveToFile, loadFromFile } from './persist.js';
 import { Bridge, loadOrCreateKey, markEveryoneOffline, parseMap, normalizeMap, suggestMap, DEFAULT_MAP } from './bridge.js';
 import { startBridgeServer } from './bridge-tcp.js';
+import { startMapServer } from './mapapi.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4040);
@@ -40,6 +41,13 @@ if (process.env.BRIDGE !== '0') {
   bridge = new Bridge({ getWorld: () => world, key: loadOrCreateKey(keyFile), map });
   bridge.mapFile = mapFile;
   startBridgeServer(bridge, { host: BRIDGE_HOST, port: BRIDGE_PORT }).on('listening', () => console.log(`bridge listening on ${BRIDGE_HOST}:${BRIDGE_PORT} (shared key: ${keyFile})`));
+}
+// The read-only live map (/v1/...) that the in-game Battle Map reads. MAP_API=0 turns it off; MAP_HOST exposes it to players.
+if (process.env.MAP_API !== '0') {
+  const host = process.env.MAP_HOST || '127.0.0.1', port = Number(process.env.MAP_PORT || 4043);
+  startMapServer({ getWorld: () => world, getOptions: () => ({ map: bridge?.map ?? null, speed: state.paused ? 0 : state.speed }), host, port })
+    .on('listening', () => console.log(`live map API on http://${host}:${port}/v1/map (read-only)`))
+    .on('error', (e) => console.error(`live map API unavailable: ${e.message}`)); // the war goes on without it
 }
 function save() {
   try { state.saveBytes = saveToFile(world, SAVE_FILE); state.savedAt = Date.now(); state.saveError = null; return true; }
