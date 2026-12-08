@@ -174,18 +174,21 @@ bridge.request({{"t","player_state"},{"uid",uid}}, [](const aow::json& reply) { 
 bridge.drain([&](const aow::json& m) { /* once per tick: relations, territory_enter, jail, world_event, ... */ });
 ```
 
-`aow_chat.hpp` turns chat such as `/aow law theft jail` into bridge requests and the answers into readable lines.
+`aow_chat.hpp` turns chat such as `!aow law theft jail` into bridge requests and the answers into readable lines.
 Players can rule a nation from ordinary game chat; no new UI is needed.
+
+**Type `!aow`, not `/aow`, in the real game.** The KenshiMP client handles every line starting with `/` itself
+(`NativeHud::SendChatMessage`) and never sends it, so `/aow` only answers "Unknown command". The server accepts both; bots can use either.
 
 | Chat command | Effect |
 |---|---|
-| `/aow status` | Who you are in the war layer: faction, rank, justice, jail |
-| `/aow found <name>` | Found a nation on the nearest unclaimed land and rule it |
-| `/aow join <factionId>` / `/aow leave` | Join a non-player nation as a member / leave |
-| `/aow law <offence> <none\|fine\|jail\|banish>` | Rewrite a law (rulers only) |
-| `/aow job <id> <job>`, `fire <id>`, `jail <id> [days]`, `expel <id>` | Run your court |
-| `/aow promote <id> <rank> [site]`, `demote <id> <rank>` | Staff the realm |
-| `/aow build <site> <building>`, `raise <site> [troops]`, `march <army> <site>`, `retreat <army>`, `disband <army>` | Command works and armies |
+| `!aow status` | Who you are in the war layer: faction, rank, justice, jail |
+| `!aow found <name>` | Found a nation on the nearest unclaimed land and rule it |
+| `!aow join <factionId>` / `!aow leave` | Join a non-player nation as a member / leave |
+| `!aow law <offence> <none\|fine\|jail\|banish>` | Rewrite a law (rulers only) |
+| `!aow job <id> <job>`, `fire <id>`, `jail <id> [days]`, `expel <id>` | Run your court |
+| `!aow promote <id> <rank> [site]`, `demote <id> <rank>` | Staff the realm |
+| `!aow build <site> <building>`, `raise <site> [troops]`, `march <army> <site>`, `retreat <army>`, `disband <army>` | Command works and armies |
 
 ### The patched dedicated server
 
@@ -197,7 +200,7 @@ and with the flag off the server behaves as stock):
 | handshake accepted / peer disconnects | `player_join` / `player_leave` |
 | position updates | `position` (batched; x and z are the ground plane, y is height) |
 | `C2S_CombatDeath` | `kill` (victim and killer resolved from their entities' owners) |
-| chat starting with `/aow` | parsed and answered privately; **never broadcast** |
+| chat starting with `!aow` (or `/aow`) | parsed and answered privately; **never broadcast** |
 | downlink `relations` | `S2C_FactionRelation` broadcast (-100 war, +100 allied, +50 vassal, 0 otherwise) |
 | downlink `territory_enter`, `jail`, `release` | a private system message to that player |
 | downlink `world_event` (war, conquest, upheaval, diplomacy) | `[World] ...` system message, rate limited to ~1 per second |
@@ -209,6 +212,19 @@ AOW_BRIDGE_KEYFILE=../strategic-server/data/bridge.key AOW_BRIDGE_PORT=4042 AOW_
   bin/kenshimp-server-aow server.json
 ```
 Without `AOW_BRIDGE_KEYFILE` the bridge stays off. `AOW_BRIDGE_HOST` defaults to `127.0.0.1`.
+
+### Playing with a real Kenshi client (Linux)
+
+Not yet tried in a real game: the client mod is only verified by its authors on Windows with Kenshi **1.0.68 (Steam)**, not under Proton.
+
+1. On the server: `cd loadtest && tools/fetch-vendor.sh && make V=aow AOW=1 MAXP=16 && tools/play.sh`.
+2. On the server: `client/linux/pack.sh` creates `~/kenshi-client` (the published KenshiMP 0.3.3 client, hash-checked, plus an installer).
+3. On the gaming PC: copy that folder over and run `bash kenshi-client/install.sh` with Kenshi closed. `install.sh uninstall` undoes it.
+4. In Kenshi: New Game, the **Multiplayer** start, wait about 90 s, then F1, JOIN GAME, the server's private address, port 27800.
+5. Press Enter to chat and type `!aow help`.
+
+Faction relations sent by the server have **no effect in the game yet**: this client version disables its `FactionRelation` hook because the
+address it found is the wrong function (`KenshiMP.Core/hooks/faction_hooks.cpp`). Making wars real between in-game factions needs a client change.
 
 `loadtest/tools/e2e-bridge.sh` is the end-to-end test: bots drive the patched game server, which talks to a real strategic
 server. It checks founding, joining, refusal of an unauthorised law change, unknown-command handling, territory notices,

@@ -25,7 +25,7 @@ sleep 2
 cat > "$E/roster.json" <<'J'
 { "factions": [
  { "id": 1, "name": "Party", "members": [
-   { "name": "Ada Wren",   "entities": 2, "say": ["/aow found The Wren Concord", "/aow status", "/aow law theft banish"] },
+   { "name": "Ada Wren",   "entities": 2, "say": ["!aow found The Wren Concord", "!aow status", "!aow law theft banish"] },
    { "name": "Bo Harker",  "entities": 2, "say": ["/aow join 1", "/aow law theft none", "/aow status"] },
    { "name": "Cy Marlow",  "entities": 1, "say": ["/aow found", "/aow dance", "/aow help", "/aow status"] } ] } ] }
 J
@@ -54,9 +54,9 @@ sys() { grep -F "\"bot\":\"$1\"" "$E/swarm.jsonl" | grep '"action":"system"'; }
 check "Ada was told she rules her new nation"            "sys 'Ada Wren' | grep -q 'You are ruler of The Wren Concord'"
 check "Bo's law change was refused (only a ruler writes law)" "sys 'Bo Harker' | grep -q 'Refused: only the ruler writes law'"
 check "Ada's law change went through"                    "sys 'Ada Wren' | grep -c 'Done\\.' | grep -qx 1"
-check "Cy got usage help and an unknown-command reply"  "sys 'Cy Marlow' | grep -q 'Usage: /aow found' && sys 'Cy Marlow' | grep -q 'Unknown command' && sys 'Cy Marlow' | grep -q 'Art Of War commands'"
+check "Cy got usage help and an unknown-command reply"  "sys 'Cy Marlow' | grep -q 'Usage: !aow found' && sys 'Cy Marlow' | grep -q 'Unknown command' && sys 'Cy Marlow' | grep -q 'Art Of War commands'"
 check "players were told which territory they entered"   "grep -q 'You enter ' $E/swarm.jsonl"
-check "/aow commands were not broadcast as public chat"  "! grep -q '\\[Chat\\] .*: /aow' $E/game.log"
+check "!aow and /aow commands were not broadcast as public chat"  "! grep -q '\\[Chat\\] .*: [!/]aow' $E/game.log"
 check "the outage was real: the strategic server was gone, its port free" "[ $strat_down = 1 ]"
 check "the game server survived the strategic outage"    "[ $alive_during = 1 ] && [ $alive_end = 1 ]"
 check "the bridge noticed the loss and reconnected"      "grep -q 'AOW bridge: connection lost' $E/game.log && [ \$(grep -c 'AOW bridge: connected' $E/game.log) -ge 2 ]"

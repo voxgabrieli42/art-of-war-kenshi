@@ -287,7 +287,7 @@ All in `strategic-server/src/sim.js`; players and AI use the same functions (`es
 - **`aow_game_bridge.hpp`:** a threaded client so the 20 Hz game loop never blocks on the network (60,000 queued calls cost
   under half a second with nothing listening; the queue is bounded; `stop()` returns promptly). It reconnects with backoff,
   resumes from the last `seq` and `epoch`, and re-announces online players.
-- **`/aow` chat commands** (`aow_chat.hpp`): ordinary game chat becomes the control surface: found a nation, join, set laws, run a
+- **`!aow` chat commands** (the game client swallows `/aow`) (`aow_chat.hpp`): ordinary game chat becomes the control surface: found a nation, join, set laws, run a
   court, raise and march armies, ask your status. Replies and territory notices come back as private system messages;
   commands are never broadcast to other players.
 - **Verified end to end** (`loadtest/tools/e2e-bridge.sh`, 21 checks): bots drive the patched game server, which talks to a real
