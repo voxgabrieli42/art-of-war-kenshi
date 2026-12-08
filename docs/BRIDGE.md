@@ -222,6 +222,19 @@ Tried under Proton: Kenshi starts, connects, and F1 opens the map. Not yet tried
 3. On the gaming PC: copy that folder over and run `bash kenshi-client/install.sh` with Kenshi closed. `install.sh uninstall` undoes it.
 4. In Kenshi's main menu: F1, the Multiplayer tab, JOIN GAME, the server's private address, port 27800. Once connected, the Play screen opens: pick a character and a nation (`docs/BATTLEMAP.md`).
 5. Press Enter to chat and type `!aow help`.
+6. To see other players without other people: on the server, `loadtest/tools/companions.sh 3`. Once you are in the world and start walking, three bots follow your path.
+
+**More than two players.** The published client is made for two. The server built with `AOW=1` works around it without changing the client:
+
+| What the client does | What the server does | Otherwise |
+|---|---|---|
+| Registers its characters again at every visit | Removes them when the player leaves | A motionless copy of the squad stays at every visit (measured: 16 instead of 4 after four) |
+| Teleports to the first other player unless it is the host | Tells each client that it is the host itself; admin rights are still checked on the server | Nobody would come back where they saved |
+| Plays as one of two factions by its number, odd or even | Gives everybody the first, and only even numbers | A saved game could change faction, and every second player would join your own squad |
+
+`tools/e2e-rejoin.sh` and `tools/e2e-companions.sh` test this with bots. **Not known yet:** whether a real client draws the other players. All of them
+use the second template, so they look alike and may share a name. The client also picks that template by name among two objects called
+"Player 2", a faction and a character, and may pick the wrong one.
 
 Faction relations sent by the server have **no effect in the game yet**: this client version disables its `FactionRelation` hook because the
 address it found is the wrong function (`KenshiMP.Core/hooks/faction_hooks.cpp`). Making wars real between in-game factions needs a client change.

@@ -1,6 +1,6 @@
 diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Common/include/kmp/compression.h src/KenshiMP.Common/include/kmp/compression.h
---- ../research/NerChyS_Kenshi_mp/KenshiMP.Common/include/kmp/compression.h	2026-11-15 02:39:26.962379049 -0500
-+++ src/KenshiMP.Common/include/kmp/compression.h	2026-11-15 03:22:47.613835877 -0500
+--- ../research/NerChyS_Kenshi_mp/KenshiMP.Common/include/kmp/compression.h	2026-12-08 04:58:21.849073982 +0000
++++ src/KenshiMP.Common/include/kmp/compression.h	2026-12-08 05:06:40.455292074 +0000
 @@ -1,4 +1,5 @@
  #pragma once
 +#include <cstring>
@@ -8,8 +8,8 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Common/include/kmp/compression.h
  #include <cstdint>
  #include <cmath>
 diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Common/include/kmp/constants.h src/KenshiMP.Common/include/kmp/constants.h
---- ../research/NerChyS_Kenshi_mp/KenshiMP.Common/include/kmp/constants.h	2026-11-15 02:39:26.962532690 -0500
-+++ src/KenshiMP.Common/include/kmp/constants.h	2026-11-15 05:26:12.437069718 -0500
+--- ../research/NerChyS_Kenshi_mp/KenshiMP.Common/include/kmp/constants.h	2026-12-08 04:58:21.850073998 +0000
++++ src/KenshiMP.Common/include/kmp/constants.h	2026-12-08 05:06:40.455292074 +0000
 @@ -6,7 +6,10 @@
  // Protocol
  constexpr uint32_t KMP_PROTOCOL_VERSION = 1;
@@ -35,8 +35,8 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Common/include/kmp/constants.h s
  
  // Timeouts
 diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Common/src/config.cpp src/KenshiMP.Common/src/config.cpp
---- ../research/NerChyS_Kenshi_mp/KenshiMP.Common/src/config.cpp	2026-11-15 02:39:26.963207114 -0500
-+++ src/KenshiMP.Common/src/config.cpp	2026-11-15 03:22:28.828826887 -0500
+--- ../research/NerChyS_Kenshi_mp/KenshiMP.Common/src/config.cpp	2026-12-08 04:58:21.851074014 +0000
++++ src/KenshiMP.Common/src/config.cpp	2026-12-08 05:06:40.456292078 +0000
 @@ -2,7 +2,9 @@
  #include "kmp/constants.h"
  #include <nlohmann/json.hpp>
@@ -70,8 +70,8 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Common/src/config.cpp src/Kenshi
      if (!file.is_open()) return false;
 Only in src/KenshiMP.Server: interest_policy.h
 diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/main.cpp src/KenshiMP.Server/main.cpp
---- ../research/NerChyS_Kenshi_mp/KenshiMP.Server/main.cpp	2026-11-15 02:39:26.982829204 -0500
-+++ src/KenshiMP.Server/main.cpp	2026-11-15 10:53:09.534170561 -0500
+--- ../research/NerChyS_Kenshi_mp/KenshiMP.Server/main.cpp	2026-12-08 04:58:21.879074459 +0000
++++ src/KenshiMP.Server/main.cpp	2026-12-08 05:06:40.457292081 +0000
 @@ -14,8 +14,9 @@
  
  static std::atomic<bool> g_running{true};
@@ -85,8 +85,8 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/main.cpp src/KenshiMP.Ser
  }
  
 diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp src/KenshiMP.Server/server.cpp
---- ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp	2026-11-15 02:39:26.982829204 -0500
-+++ src/KenshiMP.Server/server.cpp	2026-11-15 10:57:30.474101278 -0500
+--- ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp	2026-12-08 04:58:21.880074475 +0000
++++ src/KenshiMP.Server/server.cpp	2026-12-08 10:41:56.381215566 +0000
 @@ -1,4 +1,5 @@
  #include "server.h"
 +#include "interest_policy.h"
@@ -139,17 +139,32 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp src/KenshiMP.S
  
      // Pump ENet events
      ENetEvent event;
-@@ -266,6 +280,9 @@
+@@ -266,6 +280,24 @@
      ConnectedPlayer* player = GetPlayer(peer);
      if (player) {
          spdlog::info("GameServer: Player '{}' (ID: {}) disconnected", player->name, player->id);
 +#ifdef AOW_BRIDGE
 +        AowLeave(*player);
 +#endif
++
++#ifdef AOW_BRIDGE
++        // AOW: every client brings its characters back from its own saved game and registers them again on joining. Keeping the
++        // old ones here would add a motionless copy of the whole squad at every visit, so they leave with their player.
++        {
++            std::vector<EntityID> gone;
++            for (auto& [eid, entity] : m_entities) if (entity.owner == player->id) gone.push_back(eid);
++            for (EntityID eid : gone) {
++                m_entities.erase(eid);
++                PacketWriter w; w.WriteHeader(MessageType::S2C_EntityDespawn); w.WriteU32(eid); w.WriteU8(0);
++                BroadcastExcept(player->id, w.Data(), w.Size(), KMP_CHANNEL_RELIABLE_ORDERED, ENET_PACKET_FLAG_RELIABLE);
++            }
++            if (!gone.empty()) spdlog::info("GameServer: {} entities left with player '{}'", gone.size(), player->name);
++        }
++#endif
  
          // Preserve entities for reconnection — mark them as unowned and record
          // the player→entity mapping so the player can reclaim them later.
-@@ -619,6 +636,9 @@
+@@ -619,6 +651,9 @@
  
      peer->data = reinterpret_cast<void*>(static_cast<uintptr_t>(id));
      m_players[id] = player;
@@ -159,7 +174,27 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp src/KenshiMP.S
  
      // Reconnect: if this player name matches a saved record, reclaim their entities
      auto savedIt = m_savedPlayers.find(sanitizedName);
-@@ -862,6 +882,9 @@
+@@ -707,6 +742,9 @@
+         spdlog::info("GameServer: Sent world options (mask 0x{:X}) to '{}'", wo.presentMask, player.name);
+     }
+ 
++#ifdef AOW_BRIDGE
++    hostChanged = true; // AOW: every client needs the message, see BroadcastHostAssignment
++#endif
+     if (hostChanged) {
+         BroadcastHostAssignment();
+     }
+@@ -727,6 +765,9 @@
+ 
+         int slot = (id - 1) % numFactions;
+         if (slot < 0) slot = 0;
++#ifdef AOW_BRIDGE
++        slot = 0; // AOW: always the same one, or a saved game would belong to another faction the next time; see NextPlayerId
++#endif
+         const char* factionStr = factionStrings[slot];
+         size_t factionLen = strlen(factionStr);
+ 
+@@ -862,6 +903,9 @@
                  player.position = Vec3(pos.posX, pos.posY, pos.posZ);
                  player.zone = ZoneCoord::FromWorldPos(player.position);
                  playerPosUpdated = true;
@@ -169,7 +204,7 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp src/KenshiMP.S
              }
          }
      }
-@@ -969,6 +992,9 @@
+@@ -969,6 +1013,9 @@
      std::string message;
      if (!reader.ReadString(message)) return;
      if (message.empty()) return;
@@ -179,7 +214,7 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp src/KenshiMP.S
  
      if (message[0] != '\x01')  // \x01-prefixed = hidden data (appearance sync)
      spdlog::info("[Chat] {}: {}", player.name, message);
-@@ -1041,6 +1067,57 @@
+@@ -1041,6 +1088,57 @@
  }
  
  void GameServer::BroadcastPositions() {
@@ -237,7 +272,7 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp src/KenshiMP.S
      // Collect all entity positions and broadcast to relevant players
      // (zone-based interest management)
      for (auto& [playerId, player] : m_players) {
-@@ -1077,7 +1154,13 @@
+@@ -1077,7 +1175,13 @@
              writer.WriteRaw(&pos, sizeof(pos));
          }
  
@@ -252,7 +287,24 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp src/KenshiMP.S
          if (!pkt) {
              spdlog::error("Failed to create packet ({} bytes)", writer.Size());
              continue;
-@@ -1205,6 +1288,7 @@
+@@ -1099,6 +1203,16 @@
+ }
+ 
+ void GameServer::BroadcastHostAssignment() {
++#ifdef AOW_BRIDGE
++    // AOW: a client that is not the host teleports to the first other player it hears of, losing the place where it saved.
++    // So each client is told that it is the host itself. The server checks admin rights against m_hostPlayerId, not this.
++    for (auto& [pid, p] : m_players) {
++        PacketWriter w; w.WriteHeader(MessageType::S2C_HostAssignment);
++        MsgHostAssignment m{}; m.newHostPlayerId = pid; w.WriteRaw(&m, sizeof(m));
++        SendTo(pid, w.Data(), w.Size(), KMP_CHANNEL_RELIABLE_ORDERED, ENET_PACKET_FLAG_RELIABLE);
++    }
++    return;
++#endif
+     PacketWriter writer;
+     writer.WriteHeader(MessageType::S2C_HostAssignment);
+     MsgHostAssignment msg{};
+@@ -1205,6 +1319,7 @@
      entity.id = serverId;
      entity.type = static_cast<EntityType>(type);
      entity.owner = player.id;
@@ -260,7 +312,30 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp src/KenshiMP.S
      entity.position = Vec3(px, py, pz);
      entity.rotation = Quat::Decompress(compQuat);
      entity.templateId = templateId;
-@@ -1976,6 +2060,12 @@
+@@ -1497,6 +1612,11 @@
+ }
+ 
+ PlayerID GameServer::NextPlayerId() {
++#ifdef AOW_BRIDGE
++    // AOW: kenshi-online.mod has two player factions. Everybody plays as the first; a client draws other players with template
++    // (id - 1) % 2, so even ids make them all members of the second and never of the player's own squad.
++    if (m_nextPlayerId % 2 == 1) m_nextPlayerId++;
++#endif
+     return m_nextPlayerId++;
+ }
+ 
+@@ -1538,6 +1658,10 @@
+         m_timeOfDay = loadedTime;
+         m_weatherState = loadedWeather;
+         m_nextEntityId = loadedNextId;
++#ifdef AOW_BRIDGE
++        if (!m_entities.empty()) spdlog::info("GameServer: dropped {} characters of players who are not here", m_entities.size());
++        m_entities.clear(); m_savedPlayers.clear(); // AOW: clients register their own again, see HandleDisconnect
++#endif
+         spdlog::info("GameServer: Loaded world from '{}' ({} entities, {} saved players, time={:.2f})",
+                      savePath, m_entities.size(), m_savedPlayers.size(), m_timeOfDay);
+     } else {
+@@ -1976,6 +2100,12 @@
  
      // Mark entity as dead on the server so future attacks are rejected
      it->second.alive = false;
@@ -273,7 +348,7 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp src/KenshiMP.S
  
      spdlog::info("GameServer: Player '{}' reports entity {} death (killer={}, reporter={})",
                   player.name, msg.entityId, msg.killerId,
-@@ -2503,4 +2593,73 @@
+@@ -2503,4 +2633,73 @@
      return count;
  }
  
@@ -348,8 +423,8 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.cpp src/KenshiMP.S
 +
  } // namespace kmp
 diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.h src/KenshiMP.Server/server.h
---- ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.h	2026-11-15 02:39:26.982829204 -0500
-+++ src/KenshiMP.Server/server.h	2026-11-15 10:13:59.193563230 -0500
+--- ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.h	2026-12-08 04:58:21.881074491 +0000
++++ src/KenshiMP.Server/server.h	2026-12-08 05:06:40.458292085 +0000
 @@ -11,6 +11,14 @@
  #include <mutex>
  #include <vector>
@@ -388,8 +463,8 @@ diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/server.h src/KenshiMP.Ser
      std::unordered_map<PlayerID, ConnectedPlayer> m_players;
 Only in src/KenshiMP.Server: upnp_stub.cpp
 diff -ru ../research/NerChyS_Kenshi_mp/KenshiMP.Server/world_persistence.cpp src/KenshiMP.Server/world_persistence.cpp
---- ../research/NerChyS_Kenshi_mp/KenshiMP.Server/world_persistence.cpp	2026-11-15 02:39:26.982829204 -0500
-+++ src/KenshiMP.Server/world_persistence.cpp	2026-11-15 03:22:28.828232255 -0500
+--- ../research/NerChyS_Kenshi_mp/KenshiMP.Server/world_persistence.cpp	2026-12-08 04:58:21.881074491 +0000
++++ src/KenshiMP.Server/world_persistence.cpp	2026-12-08 05:06:40.458292085 +0000
 @@ -6,10 +6,20 @@
  #include <cmath>
  #include <spdlog/spdlog.h>

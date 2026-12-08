@@ -101,7 +101,7 @@ Common modules in the KenshiMP line: Common, Core, Injector, Server, MasterServe
 1. Strategic server skeleton + world model + tick loop + API.
 2. Web map and diplomacy UI.
 3. Bot swarm simulating 100 players.
-4. Game bridge prototype (8-16 players).
+4. Game bridge prototype (8-16 players). In progress: 15 bots and a stand-in player work (`BRIDGE.md`, "More than two players"); a real client with others in view is the next test.
 5. Law, bounties, trade routes, offline-player system.
 6. Scale to target tier.
 

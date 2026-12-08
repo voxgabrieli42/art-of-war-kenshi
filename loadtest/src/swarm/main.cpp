@@ -3,12 +3,16 @@
 // and prints one JSON object per line on stdout: per-second metrics, per-faction roll-ups and actions.
 //
 // Usage: kenshimp-swarm --roster roster.json [--host 127.0.0.1] [--port 4050] [--duration 60]
-//                       [--ramp 10] [--squad 0] [--churn 0.0] [--seed 1]
+//                       [--ramp 10] [--squad 0] [--churn 0.0] [--seed 1] [--follow]
+// --follow: wait for a real player and walk in a line along the path they walked, so every bot stays on the ground.
+//           Ends when that player leaves, and takes the bots' characters out of the world (the server would keep them).
 #include <kmp/protocol.h>
 #include <kmp/messages.h>
 #include <kmp/constants.h>
 #include <kmp/types.h>
 #include <enet/enet.h>
+#include <arpa/inet.h>
+#include <ifaddrs.h>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -18,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <map>
 #include <unordered_map>
@@ -71,12 +76,26 @@ static void SendReliable(ENetPeer* p, const PacketWriter& w, long& txPackets, lo
     if (pkt && enet_peer_send(p, KMP_CHANNEL_RELIABLE_ORDERED, pkt) == 0) { txPackets++; txBytes += (long)w.Size(); }
 }
 
+// Is this one of this machine's own addresses? (The server makes any player from 127.0.0.1 the host, so companions use another.)
+static bool OwnAddress(const std::string& host) {
+    if (host == "127.0.0.1" || host == "localhost") return true;
+    ifaddrs* list = nullptr; bool own = false;
+    if (getifaddrs(&list) != 0) return false;
+    for (ifaddrs* i = list; i; i = i->ifa_next) {
+        char text[INET_ADDRSTRLEN] = "";
+        if (i->ifa_addr && i->ifa_addr->sa_family == AF_INET && inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in*>(i->ifa_addr)->sin_addr, text, sizeof(text)) && host == text) own = true;
+    }
+    freeifaddrs(list);
+    return own;
+}
+
 int main(int argc, char** argv) {
     std::string host = "127.0.0.1", rosterPath;
     int port = 4050, duration = 60, squadOverride = 0;
     float ramp = 10.f, churn = 0.f, spacing = 900.f;
     unsigned seed = 1;
-    bool hub = false, expectInterest = false;
+    bool hub = false, expectInterest = false, follow = false, hills = false;
+    float walk = 5.f;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() -> const char* { return (i + 1 < argc) ? argv[++i] : ""; };
@@ -89,11 +108,14 @@ int main(int argc, char** argv) {
         else if (a == "--churn") churn = (float)std::atof(next());
         else if (a == "--seed") seed = (unsigned)std::atoi(next());
         else if (a == "--spacing") spacing = (float)std::atof(next());   // distance between faction territories (zones are 750 wide)
+        else if (a == "--walk") walk = (float)std::atof(next());           // speed, units per second
+        else if (a == "--hills") hills = true;                             // uneven ground, to test --follow
+        else if (a == "--follow") follow = true;                           // companions for a real player
         else if (a == "--hub") hub = true;                                 // worst case: everyone in one place
         else if (a == "--expect") expectInterest = std::string(next()) == "interest"; // what a client SHOULD receive: all others, or only its zone's neighbourhood
     }
     // Safety: this tool is for load-testing our own server only.
-    if (host != "127.0.0.1" && host != "localhost") {
+    if (!OwnAddress(host)) {
         std::fprintf(stderr, "refusing to run against non-local host '%s'\n", host.c_str());
         return 2;
     }
@@ -145,9 +167,48 @@ int main(int argc, char** argv) {
     auto prevIter = t0; double loopGapMaxMs = 0;
     double connectBudget = 0;
 
+    // --follow: the player's path, newest point first, and where the server says everybody is (as heard by any bot).
+    const float GAP = 25.f, STEP = 5.f, JUMP = 2000.f;   // Kenshi units: distance between companions, between points of the path, and what counts as a teleport
+    EntityID leader = 0; std::deque<Vec3> path; std::unordered_map<uint32_t, Vec3> heard;
+    auto isBot = [&](PlayerID id) { for (auto& b : bots) if (b.playerId == id && b.playerId != 0) return true; return false; };
+    auto isOurs = [&](uint32_t ent) { for (auto& b : bots) if (std::find(b.entities.begin(), b.entities.end(), ent) != b.entities.end()) return true; return false; };
+    std::unordered_map<uint32_t, PlayerID> players;      // player characters that belong to no bot, and whose they are
+    bool over = false;                                   // the player we followed left
+    auto leaderAt = [&](const Vec3& q) {
+        if (path.empty()) { path.push_front(q); return; }
+        const float dx = q.x - path[0].x, dy = q.y - path[0].y, dz = q.z - path[0].z, d = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (d > JUMP) path.clear();
+        if (d >= STEP) path.push_front(q);
+        if (path.size() > 4000) path.pop_back();
+    };
+    auto placeFor = [&](int index) {                     // the point of the path this companion should stand on
+        float want = GAP * (index + 1);
+        for (size_t i = 1; i < path.size(); i++) {
+            const float dx = path[i].x - path[i - 1].x, dz = path[i].z - path[i - 1].z, d = std::sqrt(dx * dx + dz * dz);
+            if (d >= want) { const float t = want / d; return Vec3(path[i - 1].x + dx * t, path[i - 1].y + (path[i].y - path[i - 1].y) * t, path[i - 1].z + dz * t); }
+            want -= d;
+        }
+        const float ang = 2.4f * index, rad = std::min(want, 40.f); // the player has not walked enough yet: around the start of the path
+        return Vec3(path.back().x + std::cos(ang) * rad, path.back().y, path.back().z + std::sin(ang) * rad);
+    };
+    auto spawnSquad = [&](Bot& b) {
+        for (int k = 0; k < b.wantEntities; k++) {
+            float ang = 6.2831f * k / std::max(1, b.wantEntities), rad = follow ? 4.f * k : 6.f + 2.f * k;
+            b.ox.push_back(std::cos(ang) * rad); b.oz.push_back(std::sin(ang) * rad);
+            PacketWriter w; w.WriteHeader(MessageType::C2S_EntitySpawnReq);
+            w.WriteU32((uint32_t)(b.index * 1000 + k + 1));
+            w.WriteU8(static_cast<uint8_t>(EntityType::PlayerCharacter));
+            w.WriteU32(b.playerId); w.WriteU32(0);
+            w.WriteF32(b.x + b.ox.back()); w.WriteF32(b.y); w.WriteF32(b.z + b.oz.back());
+            w.WriteU32(Quat().Compress()); w.WriteU32((uint32_t)b.faction);
+            std::string tn = "Greenlander"; w.WriteU16((uint16_t)tn.size()); w.WriteRaw(tn.data(), tn.size());
+            SendReliable(b.peer, w, txPackets, txBytes); b.spawnsRequested++;
+        }
+    };
+
     auto joined = [&]() { int n = 0; for (auto& b : bots) if (b.state == State::Joined) n++; return n; };
 
-    while (!g_stop) {
+    while (!g_stop && !over) {
         auto now = Clock::now();
         double elapsed = std::chrono::duration<double>(now - t0).count();
         if (elapsed >= duration) break;
@@ -192,19 +253,7 @@ int main(int argc, char** argv) {
                     b.nextChat = b.connectedAt + std::chrono::milliseconds((int)Rand(4000, 20000));
                     factions[b.faction].joined++;
                     Emit({{"type", "event"}, {"action", "joined"}, {"faction", b.faction}, {"bot", b.name}, {"text", b.name + " joined the server"}});
-                    // Spawn this bot's squad around its position.
-                    for (int k = 0; k < b.wantEntities; k++) {
-                        float ang = 6.2831f * k / std::max(1, b.wantEntities), rad = 6.f + 2.f * k;
-                        b.ox.push_back(std::cos(ang) * rad); b.oz.push_back(std::sin(ang) * rad);
-                        PacketWriter w; w.WriteHeader(MessageType::C2S_EntitySpawnReq);
-                        w.WriteU32((uint32_t)(b.index * 1000 + k + 1));
-                        w.WriteU8(static_cast<uint8_t>(EntityType::PlayerCharacter));
-                        w.WriteU32(b.playerId); w.WriteU32(0);
-                        w.WriteF32(b.x + b.ox.back()); w.WriteF32(b.y); w.WriteF32(b.z + b.oz.back());
-                        w.WriteU32(Quat().Compress()); w.WriteU32((uint32_t)b.faction);
-                        std::string tn = "Greenlander"; w.WriteU16((uint16_t)tn.size()); w.WriteRaw(tn.data(), tn.size());
-                        SendReliable(b.peer, w, txPackets, txBytes); b.spawnsRequested++;
-                    }
+                    if (!follow) spawnSquad(b);   // a companion waits until there is somebody to follow
                     break;
                 }
                 case MessageType::S2C_HandshakeReject: {
@@ -218,6 +267,7 @@ int main(int argc, char** argv) {
                     // NB: the MsgEntitySpawn struct in messages.h also lists a `generation` field the server never sends.
                     if (r.ReadU32(entId) && r.ReadU8(type) && r.ReadU32(owner) && r.ReadU32(tmpl) &&
                         r.ReadVec3(px, py, pz) && r.ReadU32(q) && r.ReadU32(fac)) {
+                        if (follow && owner != 0 && !isBot(owner)) players[entId] = owner;
                         if (owner == b.playerId && b.playerId != 0) {
                             b.entities.push_back(entId); spawnConfirmed++; factions[b.faction].entities++;
                             if ((int)b.entities.size() == b.wantEntities && b.scriptAt == Clock::time_point{}) b.scriptAt = Clock::now() + std::chrono::milliseconds(1500);
@@ -230,10 +280,35 @@ int main(int argc, char** argv) {
                 case MessageType::S2C_PositionUpdate: {
                     uint32_t src; uint8_t cnt; r.ReadU32(src); r.ReadU8(cnt);
                     posPkts++; posRecords += cnt; totPosRecords += cnt; maxRecords = std::max<long>(maxRecords, cnt);
-                    { const auto tNow = Clock::now(); for (int k = 0; k < cnt; k++) { CharacterPosition cp; if (!r.ReadRaw(&cp, sizeof(cp))) break; if (b.expected.count(cp.entityId)) b.recvExpected++; else b.recvOther++; b.lastSeen[cp.entityId] = tNow; } }
+                    { const auto tNow = Clock::now(); for (int k = 0; k < cnt; k++) { CharacterPosition cp; if (!r.ReadRaw(&cp, sizeof(cp))) break; if (b.expected.count(cp.entityId)) b.recvExpected++; else b.recvOther++; b.lastSeen[cp.entityId] = tNow;
+                        if (!follow) continue;
+                        const Vec3 at(cp.posX, cp.posY, cp.posZ); const auto old = heard.find(cp.entityId);
+                        const bool moved = old != heard.end() && std::hypot(at.x - old->second.x, at.z - old->second.z) > 0.5f;
+                        heard[cp.entityId] = at;
+                        if (!leader && moved && players.count(cp.entityId) && !isOurs(cp.entityId)) { // a player's squad stands still around the one they lead
+                            leader = cp.entityId; path.clear();
+                            Emit({{"type", "event"}, {"action", "follow"}, {"faction", b.faction}, {"bot", b.name}, {"text", "following entity " + std::to_string(leader)}});
+                        }
+                        if (cp.entityId == leader && b.state == State::Joined) leaderAt(heard[leader]);
+                    } }
                     break;
                 }
                 case MessageType::S2C_ChatMessage: chatsSeen++; break;
+                case MessageType::S2C_HostAssignment: {
+                    MsgHostAssignment m; if (r.ReadRaw(&m, sizeof(m))) Emit({{"type", "role"}, {"bot", b.name}, {"id", b.playerId}, {"host", m.newHostPlayerId}});
+                    break;
+                }
+                case MessageType::S2C_FactionAssignment: {
+                    uint16_t n = 0; int32_t slot = -1; std::string f;
+                    if (r.ReadU16(n) && n <= 32) { f.resize(n); if (r.ReadRaw(f.data(), n) && r.ReadI32(slot)) Emit({{"type", "role"}, {"bot", b.name}, {"id", b.playerId}, {"faction", f}, {"slot", slot}}); }
+                    break;
+                }
+                case MessageType::S2C_PlayerLeft: {
+                    MsgPlayerLeft m; if (!follow || !r.ReadRaw(&m, sizeof(m))) break;
+                    if (leader && players.count(leader) && players[leader] == m.playerId) over = true;
+                    for (auto it = players.begin(); it != players.end();) it = it->second == m.playerId ? players.erase(it) : std::next(it);
+                    break;
+                }
                 case MessageType::S2C_SystemMessage: {
                     uint32_t from; std::string text;
                     if (r.ReadU32(from) && r.ReadString(text)) Emit({{"type", "event"}, {"action", "system"}, {"faction", b.faction}, {"bot", b.name}, {"text", text}});
@@ -255,18 +330,31 @@ int main(int argc, char** argv) {
         if (now - lastTick >= std::chrono::milliseconds(KMP_TICK_INTERVAL_MS)) {
             float dt = std::chrono::duration<float>(now - lastTick).count(); lastTick = now;
             for (auto& b : bots) {
+                if (follow && leader && !path.empty() && b.state == State::Joined && b.spawnsRequested == 0) {
+                    const Vec3 to = placeFor(b.index); b.x = to.x; b.y = to.y; b.z = to.z; spawnSquad(b);
+                }
                 if (b.state != State::Joined || b.entities.empty()) continue;
-                b.heading += Rand(-0.25f, 0.25f);
-                float dx = b.homeX - b.x, dz = b.homeZ - b.z;
-                if (dx * dx + dz * dz > 200.f * 200.f) b.heading = std::atan2(dz, dx);   // stay near home
-                b.x += std::cos(b.heading) * 5.f * dt; b.z += std::sin(b.heading) * 5.f * dt;
+                bool moving = true;
+                if (follow) {
+                    if (path.empty()) continue;
+                    const Vec3 to = placeFor(b.index); const float dx = to.x - b.x, dy = to.y - b.y, dz = to.z - b.z, d = std::sqrt(dx * dx + dz * dz);
+                    const float go = d > JUMP ? d : std::min(d, 150.f * dt), t = d > 0.01f ? go / d : 1.f; // never slower than a runner; a teleport is followed at once
+                    moving = d > 0.5f; if (moving) b.heading = std::atan2(dz, dx);
+                    b.x += dx * t; b.y += dy * t; b.z += dz * t;
+                } else {
+                    b.heading += Rand(-0.25f, 0.25f);
+                    float dx = b.homeX - b.x, dz = b.homeZ - b.z;
+                    if (dx * dx + dz * dz > 200.f * 200.f) b.heading = std::atan2(dz, dx);   // stay near home
+                    b.x += std::cos(b.heading) * walk * dt; b.z += std::sin(b.heading) * walk * dt;
+                    if (hills) b.y = 1400.f + 80.f * std::sin(b.x / 60.f) + 50.f * std::cos(b.z / 45.f);
+                }
                 PacketWriter w; w.WriteHeader(MessageType::C2S_PositionUpdate);
                 int n = (int)std::min<size_t>(b.entities.size(), 255); w.WriteU8((uint8_t)n);
                 Quat rot; rot.x = 0; rot.y = std::sin(b.heading * 0.5f); rot.z = 0; rot.w = std::cos(b.heading * 0.5f);
                 for (int k = 0; k < n; k++) {
                     CharacterPosition cp{}; cp.entityId = b.entities[k];
                     cp.posX = b.x + b.ox[k]; cp.posY = b.y; cp.posZ = b.z + b.oz[k];
-                    cp.compressedQuat = rot.Compress(); cp.animStateId = 1; cp.moveSpeed = 85; cp.flags = 0x01;
+                    cp.compressedQuat = rot.Compress(); cp.animStateId = moving ? 1 : 0; cp.moveSpeed = moving ? 85 : 0; cp.flags = moving ? 0x01 : 0x00;
                     w.WriteRaw(&cp, sizeof(cp));
                 }
                 ENetPacket* pkt = enet_packet_create(w.Data(), w.Size(), ENET_PACKET_FLAG_UNSEQUENCED);
@@ -349,6 +437,15 @@ int main(int argc, char** argv) {
                     }
                 }
             }
+            if (follow && leader && heard.count(leader)) {   // measured from what the server sends back, not from what the bots meant to do
+                float far = 0, off = 0; int n = 0; const Vec3 l = heard[leader];
+                for (auto& b : bots) for (auto e : b.entities) if (heard.count(e)) {
+                    const Vec3 q = heard[e]; n++; far = std::max(far, std::hypot(q.x - l.x, q.z - l.z));
+                    float best = 1e9f; for (auto& t : path) best = std::min(best, std::sqrt((q.x - t.x) * (q.x - t.x) + (q.y - t.y) * (q.y - t.y) + (q.z - t.z) * (q.z - t.z)));
+                    off = std::max(off, best);
+                }
+                Emit({{"type", "companions"}, {"seen", n}, {"farthest", far}, {"offPath", off}, {"leader", {l.x, l.y, l.z}}});
+            }
             rxPackets = rxBytes = txPackets = txBytes = posPkts = posRecords = 0; maxRecords = 0; loopGapMaxMs = 0;
         }
         if (now - lastFac >= std::chrono::seconds(2)) {
@@ -358,6 +455,14 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (follow) {
+        for (auto& b : bots) if (b.peer && b.state == State::Joined) for (auto e : b.entities) {
+            PacketWriter w; w.WriteHeader(MessageType::C2S_EntityDespawnReq); w.WriteU32(e); w.WriteU8(0); SendReliable(b.peer, w, txPackets, txBytes);
+        }
+        const auto until = Clock::now() + std::chrono::milliseconds(700); ENetEvent ev;   // let the requests arrive before leaving
+        while (Clock::now() < until) if (enet_host_service(client, &ev, 20) > 0 && ev.packet) enet_packet_destroy(ev.packet);
+        Emit({{"type", "event"}, {"action", "follow"}, {"faction", 0}, {"bot", ""}, {"text", over ? "the player left" : "leaving"}});
+    }
     for (auto& b : bots) if (b.peer && b.state == State::Joined) enet_peer_disconnect_now(b.peer, 0);
     enet_host_flush(client);
     Emit({{"type", "done"}, {"joined", joined()}, {"rejected", rejected}, {"spawnConfirmed", spawnConfirmed},
