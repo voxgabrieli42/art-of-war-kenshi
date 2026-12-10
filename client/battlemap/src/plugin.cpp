@@ -28,6 +28,10 @@
 #include <mutex>
 #include <thread>
 #define STB_TRUETYPE_IMPLEMENTATION
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#define STBI_NO_LINEAR
+#define STBI_NO_HDR
 #include "fonts.hpp"
 #include "locate.hpp"
 #include "trade.hpp"
@@ -150,11 +154,11 @@ bool spanish() {
 
 void drawLoop() {
   static Font regular, bold; if (!regular.load(font_regular) || !bold.load(font_bold)) { say("fonts failed"); return; }
-  Canvas c; c.regular = &regular; c.bold = &bold; Ui ui; ui.t.es = spanish(); say("language: %s", ui.t.es ? "es" : "en"); int lastAge = -2, lastW = 0, lastH = 0, lobbyNo = 0, realmNo = 0, tradeNo = 0; bool armed = false; Clock::time_point goAt{};
+  Canvas c; c.regular = &regular; c.bold = &bold; Ui ui; ui.t.es = spanish(); say("language: %s", ui.t.es ? "es" : "en"); int lastAge = -2, lastW = 0, lastH = 0, lobbyNo = 0, realmNo = 0, tradeNo = 0; bool armed = false, moving = false; Clock::time_point goAt{}; // moving: the last picture has something that moves by itself
   for (;;) {
     std::deque<Input> in; std::shared_ptr<World> fresh; Net net; std::string player; bool dirty, news, ruled, traded; Lobby lobby; Realm realm; Trade trade;
     {
-      std::unique_lock<std::mutex> l(g_lock); g_wake.wait_for(l, std::chrono::milliseconds(g_open ? 250 : 2000), [] { return g_dirty || !g_input.empty() || (g_fresh && g_open); });
+      std::unique_lock<std::mutex> l(g_lock); g_wake.wait_for(l, std::chrono::milliseconds(g_open ? (moving ? 70 : 250) : 2000), [] { return g_dirty || !g_input.empty() || (g_fresh && g_open); });
       in.swap(g_input); if (g_open) fresh.swap(g_fresh); dirty = g_dirty; g_dirty = false; news = lobbyNo != g_lobbyNo; if (news) { lobbyNo = g_lobbyNo; lobby = g_lobby; } ruled = realmNo != g_realmNo; if (ruled) { realmNo = g_realmNo; realm = g_realm; } traded = tradeNo != g_tradeNo; if (traded) { tradeNo = g_tradeNo; trade = g_trade; } net = g_net; player = g_player; net.age = net.status ? int(std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - g_netAt).count()) : -1;
     }
     try {
@@ -184,8 +188,8 @@ void drawLoop() {
       if (const bool want = ui.wantsRealm() && act == Action::None; g_wantsRealm.exchange(want) != want && want) poll();
       if (act == Action::Multiplayer) g_multiplayer = true;
       if (act != Action::None) { { std::lock_guard<std::mutex> l(g_gameLock); g_game.stuck = false; } setOpen(false); if (HWND x = g_hwnd) PostMessageA(x, WM_NULL, 0, 0); continue; }
-      if (!g_open || (in.empty() && !fresh && !dirty && net.age == lastAge && w == lastW && h == lastH)) continue;
-      ui.draw(c); lastAge = net.age; lastW = w; lastH = h;
+      if (!g_open || (in.empty() && !fresh && !dirty && !moving && net.age == lastAge && w == lastW && h == lastH)) continue;
+      ui.draw(c); moving = ui.animating(); lastAge = net.age; lastW = w; lastH = h;
       std::lock_guard<std::mutex> l(g_frameLock); g_frame = c.px; g_fw = c.w; g_fh = c.h; g_frameNo++;
     } catch (const std::exception& e) { say("drawing: %s", e.what()); }
   }

@@ -43,8 +43,9 @@ export function learnGoods(w, list) {
   need(Array.isArray(list) && list.length <= 4000, 'bad_request', 'goods must be a list of at most 4000');
   const all = tradeOf(w).goods; let n = 0;
   for (const o of list) {
-    const sid = text(o?.sid), name = text(o?.name, 60)?.trim(); if (!sid || !name || all.has(sid) || all.size >= 8000) continue;
-    all.set(sid, { name, value: whole(o.value, 0, 200000) ? o.value : 0 }); n++;
+    const sid = text(o?.sid), name = text(o?.name, 60)?.trim(), type = whole(o?.type, 0, 200) ? o.type : null; if (!sid || !name) continue;
+    const had = all.get(sid); if (had) { if (had.type == null && type != null) { had.type = type; n++; } continue; } if (all.size >= 8000) continue;
+    all.set(sid, { name, value: whole(o.value, 0, 200000) ? o.value : 0, ...(type != null ? { type } : {}) }); n++;
   }
   return n;
 }
@@ -157,7 +158,7 @@ export function progress(w, s) { // 0 to 1, there and back
 function encounter(w, s) {
   const t = tradeOf(w), l = s.legs[s.leg]; let r = w.rng.next() * WEIGHT, threat = THREATS[0]; for (const x of THREATS) { if (r < x[3]) { threat = x; break; } r -= x[3]; }
   const [kind, lo, hi] = threat, enemy = roll(w, lo, hi) * roll(w, ...LUCK), own = powerOf(s) * roll(w, ...LUCK), near = l.path[s.at + 1]; const i = { day: w.tick, kind, site: near, won: own >= enemy, delay: 0, lost: 0, paid: 0 };
-  if (i.won) { i.delay = 1 + w.rng.int(3); s.hurt = Math.min(0.5, s.hurt + 0.05); }
+  if (i.won) { i.delay = 1 + w.rng.int(3); s.hurt = Math.min(0.5, s.hurt + 0.05); i.spoils = spoils(w, enemy); }
   else {
     i.delay = 4 + w.rng.int(8); s.hurt = Math.min(0.5, s.hurt + 0.2); const part = roll(w, 0.2, 0.8), before = valueOf(w, l.cargo), worth = l.value; // he gets up again and goes on: that is what he is known for
     if (s.guard && w.rng.chance(0.5)) s.guard--;
@@ -232,7 +233,30 @@ const wishOf = (o) => { const x = o && typeof o === 'object' ? o : {}; const g =
 const mine = (map, id, me, what) => { const x = map.get(id); need(x && (x.a === me || x.b === me || (x.b == null && x.state === 'open')), 'unknown', `unknown ${what}`); return x; };
 const other = (exists, me, id) => { need(id == null || whole(id, 1, 1e9), 'bad_request', 'unknown character'); need(id !== me, 'yourself', 'you cannot trade with yourself'); need(id == null || exists(id), 'unknown', 'unknown character'); return id ?? null; };
 
+// ───────────── The Red Caravaneer ─────────────
+// The hiver who keeps the depot. His cats are the company's: fees in, insurance out, with credit to begin with. His goods are what he takes from
+// those he beats on the road and what players sell him. He sells dearer than he buys.
+export const KEEPER = { name: 'Red Caravaneer', buy: 1.25, sell: 0.6, credit: 20000, kinds: 60 };
+export const keeperOf = (w) => (tradeOf(w).keeper ||= { cats: 0, goods: [], won: 0, sold: 0, bought: 0 });
+export const keeperCats = (w) => Math.max(0, tradeOf(w).company + KEEPER.credit);
+export const sellsFor = (w, sid) => Math.ceil(priceOf(w, sid) * KEEPER.buy), buysFor = (w, sid) => Math.floor(priceOf(w, sid) * KEEPER.sell);
+function spoils(w, enemy) { // what the beaten leave behind: plain things (type 4), never more than they were worth fighting for
+  const k = keeperOf(w); k.won++; if (k.goods.length >= KEEPER.kinds || !w.rng.chance(0.6)) return null;
+  const pool = [...tradeOf(w).goods].filter(([, g]) => g.type === 4 && g.value > 0 && g.value <= 30 + enemy * 4); if (!pool.length) return null;
+  const [sid] = pool[w.rng.int(pool.length)], g = cleanGood({ sid, n: 1 + w.rng.int(3) }); add(k, [g]); return { sid, n: g.n };
+}
+function shopGood(o) { need(typeof o.key === 'string' && o.key.length <= 500 && whole(o.n, 1, 9999), 'bad_request', 'which goods, and how many'); return { key: o.key, n: o.n }; }
+
 export const TRADING = {
+  npc_buy: (w, me, o) => { // from the caravaneer into the depot
+    const q = shopGood(o), k = keeperOf(w), p = purseOf(w, me); need(k.goods.some((x) => x.key === q.key && x.n >= q.n), 'no_goods', 'the caravaneer has no longer that many'); const [g] = gather(w, k, { goods: [q] }), price = sellsFor(w, g.sid) * q.n; need(price > 0, 'unknown', 'that has no price');
+    pay(w, p, price); remove(k, [g]); add(p, [g]); k.sold += q.n; return { fee: price };
+  },
+  npc_sell: (w, me, o) => { // from the depot to the caravaneer
+    const q = shopGood(o), k = keeperOf(w), p = purseOf(w, me), [g] = gather(w, p, { goods: [q] }), price = buysFor(w, g.sid) * q.n; need(price > 0, 'unknown', 'he does not buy what has no price');
+    need(k.goods.some((x) => x.key === g.key) || k.goods.length < KEEPER.kinds, 'too_many', 'he has no room for another kind of goods'); need(keeperCats(w) >= price, 'no_cats', `the caravaneer has only ${keeperCats(w)} cats`);
+    remove(p, [g]); add(k, [g]); p.cats += price; tradeOf(w).company -= price; k.bought += q.n; return { fee: price };
+  },
   offer: (w, me, o, { exists }) => { // { to: character | null, give: { cats, goods: [{ key, n }] }, want: { cats, goods: [{ sid, n, level }] }, wish }
     const t = tradeOf(w), p = purseOf(w, me), to = other(exists, me, o.to), give = cleanBag(o.give, 'key'), want = cleanBag(o.want, 'sid'), wish = wishOf(o.wish); need(!empty(give) || !empty(want), 'bad_request', 'an offer needs something'); need(!empty(give), 'bad_request', 'what do you give?');
     need([...t.trades.values()].filter((d) => d.a === me && d.state === 'open').length < MAX_OPEN, 'too_many', `at most ${MAX_OPEN} open offers`);

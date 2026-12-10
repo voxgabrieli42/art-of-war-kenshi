@@ -52,6 +52,15 @@ std::string swapStep(const std::string& host, const std::string& port, const std
   changed = save; set(Swap::Load); return {};
 }
 
+bool copy(const std::string& text) { // to the clipboard, for Discord; Proton passes it on to the desktop
+  if (text.empty() || text.size() > 64 || !OpenClipboard(nullptr)) return false;
+  bool ok = false; if (HGLOBAL m = GlobalAlloc(GMEM_MOVEABLE, (text.size() + 1) * sizeof(wchar_t))) {
+    if (auto* p = static_cast<wchar_t*>(GlobalLock(m))) { for (size_t i = 0; i < text.size(); i++) p[i] = wchar_t(static_cast<unsigned char>(text[i])); p[text.size()] = 0; GlobalUnlock(m); ok = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, m); }
+    if (!ok) GlobalFree(m);
+  }
+  CloseClipboard(); return ok;
+}
+
 Courier courier() { // the player's goods on the road, for Discord
   static int64_t due = 0; Courier c; std::lock_guard<std::mutex> l(g_lock); const J& s = detail::at(g_trade.data, "shipments"); if (!s.is_array() || s.empty()) { due = 0; return c; }
   const J& q = s[0]; c.back = detail::integer(q, "leg") > 0; c.hiver = detail::str(q, "hiver"); c.to = detail::str(q, "to"); const J& left = detail::at(q, c.back ? "secondsBack" : "secondsThere"); if (!left.is_number()) return c;
@@ -66,18 +75,24 @@ void tradeStep(const std::string& host, const std::string& port, const std::stri
   const Game g = gameNow(); std::string playing; Clock::time_point saved; { std::lock_guard<std::mutex> l(g_gameLock); playing = g_playing; saved = g_savedAt; }
   if (ask.empty() && !swap && !(g_open && g_wantsTrade) && Clock::now() - at < std::chrono::seconds(20)) return;
   at = Clock::now(); const std::string server = host + ":" + port + "/" + name; if (server != for_) { for_ = server; goods = nullptr; season.clear(); }
-  for (const std::string& o : ask) { const J j = J::parse(o); const auto a = tell(host, port, name, j); now.reply++; now.ok = a.ok(); now.code = a.code; now.answer = a.error; if (a.ok() && detail::str(j, "type") == "link") { now.code = "link"; now.answer = detail::str(a.data, "code"); } say("trade %s: %s", detail::str(j, "type").c_str(), a.ok() ? "done" : a.error.c_str()); if (!a.reached) break; }
+  for (const std::string& o : ask) { const J j = J::parse(o); const auto a = tell(host, port, name, j); now.reply++; now.ok = a.ok(); now.code = a.code; now.answer = a.error; if (a.ok() && detail::str(j, "type") == "link") { now.answer = detail::str(a.data, "code"); now.code = copy(now.answer) ? "link_copied" : "link"; } else if (a.ok() && detail::str(j, "type") == "talk") { now.answer = detail::str(a.data, "reply"); now.code = "talk"; } say("trade %s: %s", detail::str(j, "type").c_str(), a.ok() ? "done" : a.error.c_str()); if (!a.reached) break; }
   if (swap) { bool ok; std::string code; const std::string text = swapStep(host, port, name, ok, code); if (!text.empty()) { now.reply++; now.ok = ok; now.answer = text; now.code = ok ? "" : code; } }
   Trade seen; now.data = look(host, port, name, &seen); now.known = now.data.is_object(); if (!now.known) { now.error = seen.error; if (ask.empty() && !swap) now.code = seen.code; }
   if (now.known) {
     const std::string mine = detail::str(detail::at(now.data, "you"), "save");
     if (const std::string s = std::to_string(detail::integer(now.data, "season")) + detail::str(now.data, "season"); (!goods || s != season) && (g_wantsTrade || !playing.empty())) { // what there is in the world: the first player's game tells the server
       auto fetch = [&] { const Reply r = http(host, port, "/v1/goods?name=" + asQuery(name), "Authorization: Bearer " + keyFor(host + ":" + port) + "\r\n"); const J d = J::parse(r.body, nullptr, false); return r.status == 200 && d.is_object() ? detail::at(d, "goods") : J(); }; J all = fetch();
-      if (all.is_array()) { std::set<std::string> known; for (const J& q : all) known.insert(detail::str(q, "sid")); J more = J::array(); auto flush = [&] { if (!more.empty()) tell(host, port, name, {{"type", "goods"}, {"goods", more}}); more = J::array(); }; bool any = false;
-        for (const auto& [sid, k] : things()) if (kenshi::isGoods(k.type) && k.w > 0 && k.h > 0 && !k.name.empty() && !known.count(sid)) { more.push_back({{"sid", sid}, {"name", k.name.substr(0, 60)}, {"value", std::clamp(k.value, 0, 200000)}}); any = true; if (more.size() >= 2000) flush(); }
+      if (all.is_array()) { std::set<std::string> known; for (const J& q : all) if (detail::at(q, "type").is_number()) known.insert(detail::str(q, "sid")); /* a kind without its type is told again */ J more = J::array(); auto flush = [&] { if (!more.empty()) tell(host, port, name, {{"type", "goods"}, {"goods", more}}); more = J::array(); }; bool any = false;
+        for (const auto& [sid, k] : things()) if (kenshi::isGoods(k.type) && k.w > 0 && k.h > 0 && !k.name.empty() && !known.count(sid)) { more.push_back({{"sid", sid}, {"name", k.name.substr(0, 60)}, {"value", std::clamp(k.value, 0, 200000)}, {"type", k.type}}); any = true; if (more.size() >= 2000) flush(); }
         flush(); if (any) all = fetch(); if (all.is_array()) { goods = std::make_shared<const J>(std::move(all)); season = s; say("goods: %d kinds", int(goods->size())); } }
     }
     if (!playing.empty() && playing == mine && g.savedAgo >= 5 && saved != told && !swapping()) if (const std::string dir = saveDir(mine); !dir.empty() && settled(dir)) { told = saved; try { report(host, port, name, now.data, dir); kenshi::Handover h = journal(host, port, mine); if (h.open()) h.finish([&](const J& o) { return tell(host, port, name, o); }); } catch (const std::exception& e) { say("inventory: %s", e.what()); } } // after every save
+  }
+  if (now.known && (g_wantsTrade || !playing.empty())) { // the pictures of the goods on show, from the game's own files
+    static std::shared_ptr<const std::map<std::string, std::string>> icons; auto m = std::make_shared<std::map<std::string, std::string>>(); const J &y = detail::at(now.data, "you"), &k = detail::at(now.data, "keeper"); const auto& all = things();
+    for (const J* l : {&detail::at(y, "depot"), &detail::at(y, "has"), &detail::at(k, "goods")}) if (l->is_array()) for (const J& g : *l) { const std::string sid = detail::str(g, "sid"); if (m->count(sid)) continue; if (const auto i = all.find(sid); i != all.end() && !i->second.icon.empty()) (*m)[sid] = i->second.icon; }
+    if (!icons || *icons != *m) icons = std::move(m);
+    now.icons = icons;
   }
   now.goods = goods; { std::lock_guard<std::mutex> l(g_lock); g_trade = std::move(now); g_tradeNo++; g_dirty = true; } g_wake.notify_one();
 }
