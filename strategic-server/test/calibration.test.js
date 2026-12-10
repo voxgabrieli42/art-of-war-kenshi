@@ -13,7 +13,8 @@ import { proofFor } from '../src/bridge.js';
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HTTP = 4046, BRIDGE = 4047;
 const tool = (...args) => spawnSync(process.execPath, [path.join(root, 'tools', 'calibrate-map.js'), '--url', `http://127.0.0.1:${HTTP}`, ...args], { encoding: 'utf8' });
-const get = async (p) => (await fetch(`http://127.0.0.1:${HTTP}${p}`)).json();
+// Once more if it fails: a connection kept open from an earlier request can be closed by the server (after 5 s idle) just as it is used again.
+const get = async (p) => { for (let i = 0; ; i++) try { return await (await fetch(`http://127.0.0.1:${HTTP}${p}`)).json(); } catch (e) { if (i) throw e; } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function startServer(dir, fresh) {
