@@ -9,6 +9,7 @@ import { startBridgeServer } from './bridge-tcp.js';
 import { startMapServer } from './mapapi.js';
 import { Caravan } from './caravan.js';
 import { botDoor } from './botdoor.js';
+import { createBattlemapProxy } from './battlemap.js';
 import { Players, discordFrom, ensureSeason, carryPlayers, announceEnd, SEASON_DAYS } from './players.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -79,6 +80,16 @@ function wipe(seed = (Math.random() * 2 ** 32) >>> 0) {
 }
 const clients = new Set();
 
+const battlemap = createBattlemapProxy();
+console.log(battlemap.enabled ? 'battlemap.online proxy on /api/battlemap/*' : 'battlemap.online proxy off: no BATTLEMAP_API_KEY');
+const DIST = path.join(here, '..', 'public', 'dist');
+const TYPES = { '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.map': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp' };
+function serveDist(res, pathname) {
+  const file = path.join(DIST, path.normalize(decodeURIComponent(pathname.slice('/dist/'.length))));
+  const type = TYPES[path.extname(file)];
+  if (!file.startsWith(DIST + path.sep) || !type) { res.writeHead(404); return res.end('not found'); }
+  fs.readFile(file, (err, buf) => { if (err) { res.writeHead(404); return res.end('not built: run npm run build'); } res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache' }); res.end(buf); });
+}
 const html = () => fs.readFileSync(path.join(here, '..', 'public', 'index.html'));
 const json = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(obj)); };
 
@@ -192,6 +203,8 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  if (req.method === 'GET' && url.pathname.startsWith('/dist/')) return serveDist(res, url.pathname);
+  if (battlemap.handle(req, res, url, { json, sameOrigin: (r) => !r.headers.origin || LOCAL.test(new URL(r.headers.origin).host) })) return;
   res.writeHead(404); res.end('not found');
 });
 
