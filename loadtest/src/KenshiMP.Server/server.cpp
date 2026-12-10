@@ -1016,6 +1016,7 @@ void GameServer::HandleChatMessage(ConnectedPlayer& player, PacketReader& reader
 #ifdef AOW_BRIDGE
     if (AowChat(player, message)) return; // /aow commands go to the strategic server, not to other players
     if (message[0] != '\x01') for (char& c : message) if (static_cast<unsigned char>(c) < 32 || c == 127) c = ' '; // clients write chat to the log their plugin reads: one message, one line
+    if (m_aow && message[0] != '\x01' && message.size() <= 600) m_aow->chat(AowUid(player.name), message); // the F1 screen shows the game's chat too
 #endif
 
     if (message[0] != '\x01')  // \x01-prefixed = hidden data (appearance sync)
@@ -2695,6 +2696,13 @@ void GameServer::AowTick(float dt) {
         else if (t == "territory_enter") { if (PlayerID id = playerOf(m)) AowSystemTo(id, aow::describeTerritory(m)); }
         else if (t == "jail") { if (PlayerID id = playerOf(m)) AowSystemTo(id, "You have been jailed for " + m.value("offence", "an offence") + " until day " + std::to_string(m.value("until", 0)) + "."); }
         else if (t == "release") { if (PlayerID id = playerOf(m)) AowSystemTo(id, "You have been released from jail."); }
+        else if (t == "chat") { // said on the F1 screen of a player's plugin: everybody's game chat shows it, from that player
+            std::string text = m.value("text", ""); for (char& c : text) if (static_cast<unsigned char>(c) < 32 || c == 127) c = ' ';
+            if (PlayerID id = playerOf(m); id && !text.empty() && text[0] != '\x01' && text.size() <= 600) {
+                PacketWriter w; w.WriteHeader(MessageType::S2C_ChatMessage); w.WriteU32(id); w.WriteString(text);
+                Broadcast(w.Data(), w.Size(), KMP_CHANNEL_RELIABLE_ORDERED, ENET_PACKET_FLAG_RELIABLE); spdlog::info("[Chat] {}: {} (F1)", m.value("name", "?"), text);
+            }
+        }
         else if (t == "world_event") {
             const std::string cat = m.value("category", "");
             if ((cat == "war" || cat == "conquest" || cat == "upheaval" || cat == "diplomacy") && m_aowChatBudget >= 1.f) { m_aowChatBudget -= 1.f; BroadcastSystemMessage("[World] " + m.value("text", "")); }

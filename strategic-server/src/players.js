@@ -139,6 +139,10 @@ export class Players {
     return { season: this.season(), created: made, character: this.#show(w, c) };
   }
 
+  // What players say to each other: the F1 screen shows it, and sends to it. Only for players who own their name.
+  chat(name, token, since) { const a = this.#account(name, token); need(a?.key && a.key === hash(token), 'no_character', 'choose a character first'); const lines = this.bridge.chatSince(Number(since) || 0, a).slice(-100); return { seq: this.bridge.chatSeq, lines }; }
+  say(token, body) { need(body && typeof body === 'object', 'bad_request', 'a JSON object is required'); const w = this.getWorld(), a = this.#account(body.name, token); need(a?.key && a.key === hash(token), 'no_character', 'choose a character first'); return { ok: true, line: this.bridge.say(w, a, body.text) }; }
+
   // The government of the nation of the character being played, and orders to it. Only for whoever owns the name.
   #commander(name, token) {
     const w = this.getWorld(), a = this.#account(name, token); need(a?.online, 'offline', 'connect to the game server first'); need(a.key, 'no_character', 'choose a character first');

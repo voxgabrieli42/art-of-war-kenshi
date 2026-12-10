@@ -161,7 +161,7 @@ export function startMapServer({ getWorld, getOptions = () => ({}), players = nu
     };
     const token = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.authorization ?? '')?.[1];
     const trades = caravan && req.url === '/v1/trade';
-    if (players && req.method === 'POST' && (req.url === '/v1/play' || req.url === '/v1/order' || trades)) { // the only requests that change anything: a player picks a character and a nation, gives an order, or trades
+    if (players && req.method === 'POST' && (req.url === '/v1/play' || req.url === '/v1/order' || req.url === '/v1/chat' || trades)) { // the only requests that change anything: a player picks a character and a nation, gives an order, or trades
       const parts = [], most = trades ? 1 << 20 : 4096; let size = 0; // the list of everything a character owns is long
       req.on('data', (d) => { size += d.length; if (size <= most) parts.push(d); });
       req.on('end', () => {
@@ -169,6 +169,7 @@ export function startMapServer({ getWorld, getOptions = () => ({}), players = nu
           if (size > most) throw new BadRequest('too long');
           let body; try { body = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { throw new BadRequest('bad JSON'); }
           if (trades) return send(res, 200, caravan.act(token, body), limit); // nothing of it is on the public map
+          if (req.url === '/v1/chat') return send(res, 200, players.say(token, body), limit);
           send(res, 200, req.url === '/v1/play' ? players.play(token, body) : players.order(token, body), limit); cache = { world: null, body: '' };
         } catch (e) { refuse(e); }
       });
@@ -178,6 +179,7 @@ export function startMapServer({ getWorld, getOptions = () => ({}), players = nu
     try {
       const url = new URL(req.url, 'http://map');
       if (players && url.pathname === '/v1/me') return send(res, 200, players.me(url.searchParams.get('name'), token), limit);
+      if (players && url.pathname === '/v1/chat') return send(res, 200, players.chat(url.searchParams.get('name'), token, url.searchParams.get('since')), limit);
       if (players && url.pathname === '/v1/realm') return send(res, 200, players.realm(url.searchParams.get('name'), token), limit);
       if (caravan && url.pathname === '/v1/trade') return send(res, 200, caravan.view(url.searchParams.get('name'), token), limit);
       if (caravan && url.pathname === '/v1/goods') return send(res, 200, caravan.goods(url.searchParams.get('name'), token), limit);

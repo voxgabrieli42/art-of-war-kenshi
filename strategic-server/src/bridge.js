@@ -14,6 +14,8 @@ const BUFFER_SIZE = 5000;
 export const HIDDEN = new Set(['intrigue', 'presence', 'edict']); // secrets stay on the strategic side (fog of war); an edict is known abroad when a messenger takes it there
 // A CANDIDATE for the world bounds in Kenshi units, from one community report (a Steam post puts the map corner at
 // -147456,-147456, units of 1/10 m): UNVERIFIED. It stays flagged uncalibrated until measured with tools/calibrate-map.js.
+const CHAT_KEPT = 200, CHAT_SIGHT = 3000; // sight: about as far as the camera shows other people in Kenshi
+export const chatText = (v) => { if (typeof v !== 'string') return null; const t = v.replace(/[\x00-\x1f\x7f]/g, ' ').trim(); return t && [...t].length <= 200 ? t : null; };
 export const DEFAULT_MAP = { minX: -147456, maxX: 147456, minZ: -147456, maxZ: 147456, calibrated: false };
 
 // Validates four bounds in Kenshi units and marks them calibrated. Throws a readable error otherwise.
@@ -97,7 +99,7 @@ export function markEveryoneOffline(w) {
 export class Bridge {
   constructor({ getWorld, key, map = DEFAULT_MAP, now = Date.now, maxSessions = 4 }) {
     this.getWorld = getWorld; this.key = key; this.map = map; this.now = now; this.maxSessions = maxSessions;
-    this.sessions = new Set(); this.buffer = []; this.seq = 0; this.failures = new Map();
+    this.sessions = new Set(); this.buffer = []; this.seq = 0; this.failures = new Map(); this.chats = []; this.chatSeq = 0; // chats: the last lines said, in the game or on the F1 screen
     this.lastWorld = null;
     this.seen = []; this.seenAt = 0; // a ring of recent player positions, for map calibration
     this.epoch = crypto.randomBytes(8).toString('hex'); // names this numbering of messages; it changes on restart or when the world is replaced
@@ -225,6 +227,10 @@ export class Bridge {
           }
         }
         return out;
+      },
+
+      chat: (s, m, w) => { // somebody said something in the game's own chat
+        const a = this.#mine(w, s, m.uid), text = chatText(m.text); need(text, 'bad_text', 'say something, in one line of at most 200 letters'); this.#heard(w, a, text, 'game'); return {};
       },
 
       crime: (s, m, w) => {
@@ -362,6 +368,23 @@ export class Bridge {
       wars: [...w.wars.values()].map((x) => [x.a, x.b]), alliances: [...w.alliances].map((k) => k.split('-').map(Number)),
       vassals: [...w.vassals.entries()].map(([vassal, v]) => ({ vassal, lord: v.lord })),
     };
+  }
+
+  // ── chat ──
+  #heard(w, a, text, from) {
+    const f = a.faction != null ? w.factions.get(a.faction) : null, line = { seq: ++this.chatSeq, time: this.now(), name: this.#heroOf(a), nation: f?.name ?? null, text, from, uid: a.uid, at: a.online && a.pos ? { x: a.pos.x, z: a.pos.z } : null };
+    this.chats.push(line); if (this.chats.length > CHAT_KEPT) this.chats.shift(); return line;
+  }
+  // Said on the F1 screen: kept here, and every game server shows it in the game's chat as said by that player.
+  say(w, a, text) {
+    need(a?.online, 'offline', 'connect to the game server first'); const t = chatText(text); need(t, 'bad_text', 'say something, in one line of at most 200 letters');
+    const now = this.now(), said = (a.said ?? []).filter((x) => now - x < 10000); need(said.length < 5, 'rate_limited', 'not so fast'); said.push(now); a.said = said;
+    const line = this.#heard(w, a, t, 'screen'); for (const s of this.sessions) if (s.authed) this.#direct(s, { t: 'chat', uid: a.uid, name: line.name, text: t }); return line; // not in the buffer: an old line is never said again
+  }
+  // What a reader sees: near, when both stood in the world within sight of each other as it was said.
+  chatSince(seq = 0, reader = null) {
+    const me = reader?.online && reader.pos ? reader.pos : null;
+    return this.chats.filter((l) => l.seq > seq).map(({ uid, at, ...l }) => ({ ...l, mine: !!reader && uid === reader.uid, near: !!(me && at && uid !== reader.uid && Math.hypot(at.x - me.x, at.z - me.z) <= CHAT_SIGHT) }));
   }
 
   // ── downlink: derive what changed in the world and broadcast it ──

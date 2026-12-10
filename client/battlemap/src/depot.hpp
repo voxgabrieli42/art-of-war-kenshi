@@ -102,3 +102,30 @@ void tradeStep(const std::string& host, const std::string& port, const std::stri
   }
   now.goods = goods; { std::lock_guard<std::mutex> l(g_lock); g_trade = std::move(now); g_tradeNo++; g_dirty = true; } g_wake.notify_one();
 }
+
+// ── the chat: what players say, in the game or on the map ──
+// Asked for every 3 seconds while the map is open, every 15 when not: the pill in the footer counts what is new.
+void chatStep(const std::string& host, const std::string& port, const std::string& player) {
+  static Clock::time_point at; static int seq = 0; static std::string for_; static Chat now;
+  const std::string name = plainName(player); if (name.empty()) return;
+  std::deque<std::string> says; { std::lock_guard<std::mutex> l(g_lock); says.swap(g_says); }
+  if (says.empty() && Clock::now() - at < std::chrono::seconds(g_open ? 3 : 15)) return;
+  at = Clock::now(); const std::string server = host + ":" + port + "/" + name, auth = "Authorization: Bearer " + keyFor(host + ":" + port) + "\r\n";
+  if (server != for_) { for_ = server; seq = 0; now = Chat(); }
+  std::string error, code; bool changed = false;
+  auto failed = [&](const Reply& r) { const J d = J::parse(r.body, nullptr, false); code = detail::str(d, "code"); error = detail::str(d, "error"); if (error.empty()) error = r.error.empty() ? "the server said " + std::to_string(r.status) : r.error; };
+  for (const std::string& t : says) { const std::string body = J{{"name", name}, {"text", t}}.dump(-1, ' ', false, J::error_handler_t::replace); const Reply r = http(host, port, "/v1/chat", auth, &body); if (r.status != 200) failed(r); }
+  for (int tries = 0; tries < 2; tries++) {
+    const Reply r = http(host, port, "/v1/chat?name=" + asQuery(name) + "&since=" + std::to_string(seq), auth); const J d = J::parse(r.body, nullptr, false);
+    if (r.status != 200 || !d.is_object()) { if (error.empty()) failed(r); break; }
+    const int top = int(detail::integer(d, "seq")); if (top < seq) { seq = 0; now.lines.clear(); changed = true; continue; } // the server started again: read it all
+    for (const J& q : detail::at(d, "lines")) { ChatLine l; l.seq = int(detail::integer(q, "seq")); if (l.seq <= seq) continue; l.name = detail::str(q, "name"); l.nation = detail::str(q, "nation"); l.text = detail::str(q, "text"); l.from = detail::str(q, "from"); l.nearby = detail::at(q, "near") == true; l.mine = detail::at(q, "mine") == true; seq = l.seq; now.lines.push_back(std::move(l)); changed = true; }
+    seq = std::max(seq, top); if (now.lines.size() > 100) now.lines.erase(now.lines.begin(), now.lines.end() - 100);
+    break;
+  }
+  if (!now.known && error.empty()) changed = true;
+  if (error.empty()) now.known = true;
+  if (error != now.error || code != now.code) changed = true;
+  now.error = error; now.code = code; if (!changed) return;
+  { std::lock_guard<std::mutex> l(g_lock); g_chat = now; g_chatNo++; g_dirty = true; } g_wake.notify_one();
+}
