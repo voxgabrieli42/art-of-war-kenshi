@@ -39,7 +39,7 @@ export function factionStatus(w) {
     const vassals = [...w.vassals.entries()].filter(([, v]) => v.lord === f.id).map(([id]) => id), lord = w.vassals.get(f.id)?.lord ?? null;
     const garrison = sites.reduce((a, s) => a + s.garrison, 0), field = armies.reduce((a, x) => a + x.troops, 0);
     return {
-      id: f.id, name: f.name, colour: colourOf(f.id), kind: f.kind, rank: rankOf(sites.length),
+      id: f.id, name: f.name, colour: colourOf(f.id), banner: f.banner ?? null, kind: f.kind, rank: rankOf(sites.length),
       ruler: { title: titleOf(f, sites.length), name: ruler ? ruler.name : null },
       places: sites.length, cities: sites.filter((s) => s.tier === 4).length, towns: sites.filter((s) => s.tier === 3).length,
       occupation: Number((100 * sites.length / w.sites.length).toFixed(1)), regions,

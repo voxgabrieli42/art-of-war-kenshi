@@ -12,7 +12,9 @@ import { startMapServer, mapDocument } from '../src/mapapi.js';
 import { raiseArmy, armiesOf } from '../src/armies.js';
 import { proclaim } from '../src/empire.js';
 import { postOf } from '../src/units.js';
-import { Players, discordFrom, ensureSeason, carryPlayers, announceEnd, SEASON_DAYS, MAX_CHARACTERS } from '../src/players.js';
+import { Players, discordFrom, ensureSeason, carryPlayers, announceEnd, SEASON_DAYS, MAX_CHARACTERS, START } from '../src/players.js';
+import { BANNERS, cleanBanner } from '../src/banners.js';
+import { reportStock } from '../src/trade.js';
 
 const KEY = 'ab'.repeat(32), T1 = '1'.repeat(64), T2 = '2'.repeat(64), DAY = 86400000;
 
@@ -24,7 +26,7 @@ function setup() {
   bridge.receive(s, { t: 'auth', v: PROTOCOL, id: 'g', proof: proofFor(KEY, sent[0].nonce, 'g') });
   const say = (m) => { bridge.receive(s, { ...m, id: 1 }); return sent[sent.length - 1]; };
   const join = (name) => say({ t: 'player_join', uid: `kmp:${name}`, name, x: 0, z: 0 });
-  return { ref, clock, bridge, say, join, players: new Players({ getWorld: () => ref.w, bridge, now }) };
+  return { ref, clock, bridge, say, join, players: new Players({ getWorld: () => ref.w, bridge, now, founding: null }) };
 }
 const code = (c) => (e) => e.code === c;
 
@@ -111,7 +113,7 @@ test('characters, keys and the season survive saving and loading', () => {
   const { players, join, ref, bridge } = setup(); join('Cao');
   const made = players.play(T1, { name: 'Cao', newName: 'Kept', faction: { choice: 'found', name: 'Kept Realm' } }), season = players.season();
   run(ref.w, 30); ref.w = deserialize(serialize(ref.w));
-  const again = new Players({ getWorld: () => ref.w, bridge, now: () => 1_700_000_000_000 });
+  const again = new Players({ getWorld: () => ref.w, bridge, now: () => 1_700_000_000_000, founding: null });
   assert.deepEqual(again.season(), season); assert.equal(again.me('Cao', T1).characters[0].save, made.character.save); assert.throws(() => again.me('Cao', T2), code('name_owned'));
 });
 
@@ -226,4 +228,19 @@ test('the Discord application comes from a file that may appear, change or be wr
     for (const bad of ['{', { app: 123 }, { app: 'x' }, {}, 'null']) assert.equal(put(bad), null);
     put({ app: '123456789012345678' }); fs.rmSync(file); assert.equal(read(), null);
   } finally { console.error = err; fs.rmSync(dir, { recursive: true }); }
+});
+
+test('a nation is founded from a town of your own in Kenshi, with enough people, under a banner', () => {
+  const { ref, bridge, say, join } = setup(), w = ref.w, players = new Players({ getWorld: () => ref.w, bridge, now: () => 1_700_000_000_000 }); join('Cao'); let id = null;
+  const town = { x: 20000, z: -30000 }, found = (banner, newName) => players.play(T1, { name: 'Cao', ...(newName ? { newName } : { character: id }), faction: { choice: 'found', name: 'Wei', banner } });
+  assert.throws(() => found('dawn', 'Cao Cao'), code('needs_town'), 'a new character has no town yet');
+  id = players.play(T1, { name: 'Cao', newName: 'Cao Cao', faction: { choice: 'none' } }).character.id; assert.equal(players.me('Cao', T1).characters[0].founding.ok, false);
+  reportStock(w, id, { cats: 0, goods: [], base: { buildings: 4, members: 7, everyone: 9, ...town } }); assert.throws(() => found('dawn'), code('needs_town'), 'seven of his own are not enough');
+  for (const n of ['Liu', 'Sun', 'Ma']) say({ t: 'player_join', uid: `kmp:${n}`, name: n, x: town.x + 500, z: town.z - 800 }); say({ t: 'player_join', uid: 'kmp:Far', name: 'Far', x: town.x + 9000, z: town.z });
+  const f = players.me('Cao', T1).characters[0].founding; assert.deepEqual([f.ok, f.people, f.players, f.buildings], [true, 10, 3, 4]);
+  for (const bad of [undefined, 'pink', { field: '#FFF', emblem: 'sun', color: '#000000' }, { field: '#FFFFFF', emblem: 'dragon', color: '#000000' }]) assert.throws(() => found(bad), code('needs_banner'));
+  const own = { field: '#112233', emblem: 'eye', color: '#ddeeff' }, r = found(own), nation = w.factions.get(r.character.faction.id);
+  assert.deepEqual(nation.banner, { id: 'own', field: '#112233', emblem: 'eye', color: '#DDEEFF', stripe: null }); const cap = bridge.toGame(w, w.sites[nation.capital]);
+  assert.ok(Math.hypot(cap.x - town.x, cap.z - town.z) < Math.hypot(cap.x - START.x, cap.z - START.z), 'the capital is near the town, not near the start');
+  for (const p of BANNERS) assert.deepEqual(cleanBanner(p.id), p);
 });

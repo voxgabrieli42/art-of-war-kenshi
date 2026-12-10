@@ -112,6 +112,7 @@ struct Good {
 inline std::string decimals(double v) { char b[48]; if (!(v >= 0) || v > 1e5) return {}; std::snprintf(b, sizeof b, "%.3f", v); std::string s = b; while (s.back() == '0') s.pop_back(); if (s.back() == '.') s.pop_back(); return s; }
 struct Held { Good good; std::string where; bool store = false, worn = false; }; // worn: it counts, but it is not for sale
 struct Stock { int64_t cats = 0; std::vector<Held> goods; };
+struct Base { int buildings = 0, members = 0, everyone = 0; float x = 0, y = 0, z = 0; bool placed = false; float at[3] = {}; }; // at: where the first of the player's people stands (placed: there is one) // the player's own town: buildings of the player's faction, and the people of the faction near them (everyone: wherever they are)
 struct Move { int putCats = 0, takeCats = 0; std::vector<std::pair<std::string, int>> put; std::vector<Good> take; };
 struct Done { int putCats = 0, backCats = 0; std::vector<Good> put, back; std::map<std::string, std::string> files; }; // files: path inside the saved game, new contents
 
@@ -129,11 +130,23 @@ class SavedGame {
     load("quick.save"); Record* w = nullptr; for (Record& r : part_.at("quick.save").file.records) if (r.type == WORLD && Record::find(r.ints, "player money")) w = &r;
     if (!w) throw std::runtime_error("no cats in the saved game");
     std::vector<std::string> squads, zones; for (const auto& e : fs::directory_iterator(dir / "platoon")) { const std::string n = e.path().filename().string(); if (n.rfind("Nameless_", 0) == 0 && e.path().extension() == ".platoon") squads.push_back("platoon/" + n); }
-    std::sort(squads.begin(), squads.end(), [](const std::string& a, const std::string& b) { return a.size() != b.size() ? a.size() < b.size() : a < b; }); for (const std::string& s : squads) load(s);
+    std::sort(squads.begin(), squads.end(), [](const std::string& a, const std::string& b) { return a.size() != b.size() ? a.size() < b.size() : a < b; }); for (const std::string& s : squads) load(s); squads_ = squads;
     if (fs::is_directory(dir / "zone")) for (const auto& e : fs::directory_iterator(dir / "zone")) if (e.path().extension() == ".zone") zones.push_back("zone/" + e.path().filename().string());
     std::sort(zones.begin(), zones.end()); for (const std::string& s : zones) { const std::string b = slurpAll(dir / s); if (b.find(PLAYERS) != std::string::npos) load(s); }
     for (const std::string& s : squads) people(s, others);
     for (const std::string& s : zones) if (part_.count(s)) buildings(s);
+    if (base_.buildings) { base_.x /= float(base_.buildings); base_.y /= float(base_.buildings); base_.z /= float(base_.buildings); for (const auto& [x, z] : spots_) base_.members += (x - base_.x) * (x - base_.x) + (z - base_.z) * (z - base_.z) < TOWN_RADIUS * TOWN_RADIUS; }
+  }
+  static constexpr float TOWN_RADIUS = 4000; // how far from the middle of the town its people may be
+  Base base() const { return base_; }
+  // Puts the player's own people down somewhere else, a little apart from each other, and the view with them. The files that change, by name.
+  std::map<std::string, std::string> moveTo(float x, float y, float z, const std::set<std::string>& others = {}) {
+    int k = 0; for (const std::string& f : squads_) { Part& p = part_.at(f); for (size_t n = 0; n < p.file.records.size(); n++) if (p.file.records[n].type == SQUAD) for (Instance& i : p.file.records[n].instances) {
+      const Record* who = nullptr; for (const std::string& s : i.states) if (const Record* q = rec(f, s); q && q->type == CHARACTER_STATE) who = q;
+      if (who && (who->str("owner faction ID") != PLAYERS || others.count(who->str("name")))) continue;
+      i.place[0] = x + float(k % 4) * 90 - 135; i.place[1] = y + 30; i.place[2] = z + float(k / 4 % 4) * 90 - 135; k++; p.changed = true; } }
+    for (Record& r : part_.at("quick.save").file.records) if (r.type == WORLD) if (std::string* v = Record::find(r.vec3, "pos"); v && v->size() == 12) { const float q[3] = {x, y, z}; std::memcpy(v->data(), q, 12); part_.at("quick.save").changed = true; }
+    std::map<std::string, std::string> out; if (k) for (auto& [n, p] : part_) if (p.changed) out[n] = p.file.bytes(); return out; // nobody of the player's own: nothing moves
   }
   Stock stock() {
     Stock o; o.cats = money(); for (const Box& b : boxes_) for (const Instance& i : rec(b.file, b.inventory)->instances) if (const Record* r = rec(b.file, i.target); r && r->type == OWNED) { Good g; const bool ok = sellable(*r, g), open = b.bag || r->str("section") == (b.store ? "backpack_content" : "main"); if (g.n > 0 && g.n < 10000) o.goods.push_back({g, b.name, b.store, !ok || !open}); }
@@ -151,7 +164,7 @@ class SavedGame {
  private:
   struct Part { File file; std::unordered_map<std::string, size_t> at; bool changed = false; };
   struct Box { std::string file, inventory, name; int w = 0, h = 0, least = 1, stack = 1; float more = 1; bool bag = false, store = false, open = false, arms = true, armour = true; }; // open: goods may be put into it
-  fs::path dir_; const Catalogue& c_; std::map<std::string, Part> part_; std::vector<Box> boxes_;
+  fs::path dir_; const Catalogue& c_; std::map<std::string, Part> part_; std::vector<Box> boxes_; Base base_; std::vector<std::pair<float, float>> spots_; std::vector<std::string> squads_;
 
   void load(const std::string& name) { const std::string b = slurpAll(dir_ / name); Part p; p.file = File::open(b); if (p.file.bytes() != b) throw std::runtime_error(name + " cannot be written back as it was"); part_[name] = std::move(p); index(name); }
   void index(const std::string& name) { Part& p = part_.at(name); p.at.clear(); for (size_t i = 0; i < p.file.records.size(); i++) p.at[p.file.records[i].sid] = i; }
@@ -166,6 +179,7 @@ class SavedGame {
     for (size_t k = 0; k < all.size(); k++) if (all[k].type == SQUAD) for (const Instance& i : all[k].instances) {
       const Record *who = nullptr, *inv = nullptr; for (const std::string& s : i.states) if (const Record* r = rec(file, s)) { if (r->type == CHARACTER_STATE) who = r; if (r->type == INVENTORY) inv = r; }
       if (!who || !inv || who->str("owner faction ID") != PLAYERS || others.count(who->str("name"))) continue;
+      if (const Kind* q = kind(i.target); !q || q->type != ANIMAL) { base_.everyone++; spots_.push_back({i.place[0], i.place[2]}); if (!base_.placed && std::isfinite(i.place[0]) && std::isfinite(i.place[1]) && std::isfinite(i.place[2])) { base_.placed = true; for (int k = 0; k < 3; k++) base_.at[k] = i.place[k]; } }
       Box b; b.file = file; b.inventory = inv->sid; b.name = who->str("name"); const Kind* q = kind(i.target); const bool beast = q && q->type == ANIMAL; b.w = beast ? q->sw : GRID; b.h = beast ? q->sh : GRID; b.open = b.w > 0 && b.h > 0; boxes_.push_back(b);
       for (const Instance& j : inv->instances) if (const Record* r = rec(file, j.target); r && r->type == OWNED) { const Kind* g = kind(r->str("base data sid")); if (g && g->type == BAG) { Box n; n.file = file; n.inventory = r->sid; n.name = b.name; n.bag = true; n.w = g->sw; n.h = g->sh; n.more = g->more; n.least = g->least; n.open = n.w > 0 && n.h > 0 && r->str("section") != "main"; boxes_.push_back(n); } else if (!r->instances.empty()) { Box n; n.file = file; n.inventory = r->sid; n.name = b.name; n.bag = true; boxes_.push_back(n); } } // a bag we know nothing of: only out of it
     }
@@ -173,6 +187,7 @@ class SavedGame {
   void buildings(const std::string& file) {
     for (const Record& s : part_.at(file).file.records) if (s.type == SQUAD) for (const Instance& i : s.instances) {
       const Record *what = nullptr, *inv = nullptr; for (const std::string& q : i.states) if (const Record* r = rec(file, q)) { if (r->type == BUILDING_STATE) what = r; if (r->type == INVENTORY) inv = r; }
+      if (what && what->str("owner faction ID") == PLAYERS && std::isfinite(i.place[0]) && std::isfinite(i.place[2])) { base_.buildings++; base_.x += i.place[0]; base_.y += i.place[1]; base_.z += i.place[2]; }
       if (!what || !inv || what->str("owner faction ID") != PLAYERS) continue;
       Box b; b.file = file; b.inventory = inv->sid; b.name = what->str("name"); b.store = true; if (const Kind* k = kind(i.target)) { b.w = k->sw; b.h = k->sh; b.more = k->more; b.least = k->least; b.arms = k->arms; b.armour = k->armour; b.open = k->inv && k->any && !k->limited && !k->work && b.w > 0 && b.h > 0 && what->yes("is complete") && !what->yes("destroyed"); } boxes_.push_back(b);
     }

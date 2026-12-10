@@ -275,14 +275,14 @@ export class Bridge {
   }
   order(w, a, o) { const { f, m } = this.seat(w, a); return issueOrder(w, f.id, { ...cleanOrder(o), actor: m.id }); }
   #heroOf(a) { return a.characters?.find((c) => c.id === a.character)?.name ?? a.name; }
-  found(w, a, { name: wanted, ruler, at }) {
+  found(w, a, { name: wanted, ruler, at, banner = null }) {
     need(a.faction == null, 'already_member', 'leave your faction first');
     const name = cleanName(wanted, 40) || `${ruler}'s Banner`;
     need(!w.usedNames.has(name), 'name_taken', 'that faction name is taken');
     const m = this.map, site = this.#nearestFree(w, at.x, at.z) ?? breakaway(w, ((at.x - m.minX) / (m.maxX - m.minX)) * w.size, ((at.z - m.minZ) / (m.maxZ - m.minZ)) * w.size);
     need(site, 'no_land', 'there is no land left to settle');
     const f = addPlayerFaction(w, { siteId: site.id, name, ruler });
-    a.faction = f.id; a.member = rulerOf(f).id; a.site = site.id; f.online = true; f.protectedUntil = w.tick + NEWCOMER_DAYS;
+    a.faction = f.id; a.member = rulerOf(f).id; a.site = site.id; f.online = true; f.protectedUntil = w.tick + NEWCOMER_DAYS; f.banner = banner;
   }
   enlist(w, a, faction, name) {
     need(a.faction == null, 'already_member', 'leave your faction first');

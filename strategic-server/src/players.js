@@ -9,6 +9,8 @@ import { realmOf } from './realm.js';
 import { OFFICES, nobleStyle } from './empire.js';
 import { postOf } from './units.js';
 import { REGIONS, regionOf } from './mapapi.js';
+import { FOUNDING, cleanBanner } from './banners.js';
+import { purseOf } from './trade.js';
 
 export const SEASON_DAYS = 63, MAX_CHARACTERS = 8;
 const DAY = 86400000, HOUR = 3600000;
@@ -44,7 +46,7 @@ export function announceEnd(w, now = Date.now()) { // tell everybody a day, an h
 
 // ───────────── Characters ─────────────
 export class Players {
-  constructor({ getWorld, bridge, now = Date.now, discord = () => null }) { this.getWorld = getWorld; this.bridge = bridge; this.now = now; this.discord = discord; }
+  constructor({ getWorld, bridge, now = Date.now, discord = () => null, founding = FOUNDING }) { this.getWorld = getWorld; this.bridge = bridge; this.now = now; this.founding = founding; this.discord = discord; }
 
   #account(name, token) {
     need(typeof token === 'string' && /^[0-9a-f]{64}$/.test(token), 'bad_key', 'a 64-character hex key is required');
@@ -71,7 +73,14 @@ export class Players {
   }
   #show(w, c) {
     const f = c.faction != null ? w.factions.get(c.faction) : null, m = f?.members.find((x) => x.id === c.member);
-    return { id: c.id, name: c.name, created: c.created, played: c.played, save: c.save, faction: f ? { id: f.id, name: f.name } : null, rank: m ? m.rank : null, title: m?.rank === 'ruler' ? titleOf(f, w.sites.filter((s) => s.owner === f.id).length) : null };
+    return { id: c.id, name: c.name, created: c.created, played: c.played, save: c.save, faction: f ? { id: f.id, name: f.name } : null, rank: m ? m.rank : null, title: m?.rank === 'ruler' ? titleOf(f, w.sites.filter((s) => s.owner === f.id).length) : null, spawn: c.spawn ?? null, ...(f ? {} : { founding: this.#founding(w, c) }) };
+  }
+  // Whether this character may found a nation: their own town in Kenshi (from the saved game), with enough buildings, and enough people there:
+  // their faction's people near it, and the players who stand near it now.
+  #founding(w, c) {
+    const need_ = this.founding, b = w.trade ? purseOf(w, c.id).base ?? null : null; if (!need_) return { ok: true, buildings: b?.buildings ?? 0, people: b?.members ?? 0, need: null };
+    let near = 0; if (b?.buildings) for (const o of w.accounts?.values() ?? []) if (o.online && o.character !== c.id && o.pos && (o.pos.x - b.x) ** 2 + (o.pos.z - b.z) ** 2 < need_.near ** 2) near++;
+    const people = (b?.buildings ? b.members : 0) + near; return { ok: !!b && b.buildings >= need_.buildings && people >= need_.people, buildings: b?.buildings ?? 0, people, players: near, need: { buildings: need_.buildings, people: need_.people } };
   }
 
   season() { const e = this.getWorld().era; return { n: e.n, id: e.id, start: e.start, end: e.end, secondsLeft: Math.max(0, Math.round((e.end - this.now()) / 1000)) }; }
@@ -116,8 +125,13 @@ export class Players {
     need(!joins || c.faction == null, 'already_member', 'this character already belongs to a nation');
     a.faction = c.faction; a.member = c.member; a.character = c.id;
     try {
-      if (choice === 'found') this.bridge.found(w, a, { name: want.name, ruler: c.name, at: START });
-      if (choice === 'join') this.bridge.enlist(w, a, want.id, c.name);
+      if (choice === 'found') {
+        const banner = cleanBanner(want.banner) ?? (this.founding ? null : cleanBanner('dawn')); need(banner, 'needs_banner', 'choose a banner for the nation');
+        const q = made ? { ok: !this.founding } : this.#founding(w, c); need(q.ok, 'needs_town', `a nation is founded from your own town in Kenshi: at least ${this.founding?.buildings} buildings and ${this.founding?.people} people of yours there`);
+        const b = made || !this.founding ? null : purseOf(w, c.id).base; this.bridge.found(w, a, { name: want.name, ruler: c.name, at: b ? { x: b.x, z: b.z } : START, banner });
+        const f = w.factions.get(a.faction); if (f && b?.y != null) f.home = { x: b.x, y: b.y, z: b.z }; // the founder's own town: where those who join it are put down
+      }
+      if (choice === 'join') { this.bridge.enlist(w, a, want.id, c.name); const f = w.factions.get(a.faction), at = f.home ?? w.ground?.[f.capital] ?? null; c.spawn = { faction: f.id, site: f.capital, ...(at ? { x: at.x, y: at.y, z: at.z } : { unknown: true }) }; } // to the capital, where somebody has stood before
     } catch (e) { Object.assign(a, before); throw e; }
     if (made) a.characters.push(c);
     if (before.character !== a.character) { a.site = null; this.bridge.swap(w, before, a); } // the other character goes to sleep

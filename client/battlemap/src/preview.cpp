@@ -44,7 +44,7 @@ int main(int argc, char** argv) {
 
   // joining the server
   ui.show(2); Game g; g.can = true; ui.setGame(g); save("8-offline"); Lobby l = parseLobby(R"({"season":{"n":1,"secondsLeft":5400000},"player":{"name":"Cao Cao","online":true},"character":2,"most":8,"characters":[
-    {"id":2,"name":"Cao Cao","save":"AoW-3fa2bc-2-Cao-Cao","faction":{"id":4,"name":"The Wei"},"rank":"ruler","title":"King","played":1},{"id":3,"name":"José Ñandú","save":"AoW-3fa2bc-3","faction":null},{"id":4,"name":"Bad","save":"..\\..\\x"},{"id":5,"name":"A very long name to see how it fits in the card, really long","save":"AoW-3fa2bc-5-A","faction":{"id":1,"name":"The Extraordinarily Long Confederation of the Southern Wastes"},"rank":"member"}]})");
+    {"id":2,"name":"Cao Cao","save":"AoW-3fa2bc-2-Cao-Cao","faction":{"id":4,"name":"The Wei"},"rank":"ruler","title":"King","played":1},{"id":3,"name":"José Ñandú","save":"AoW-3fa2bc-3","faction":null,"founding":{"ok":true,"buildings":4,"people":11,"players":2,"need":{"buildings":3,"people":10}}},{"id":4,"name":"Bad","save":"..\\..\\x"},{"id":5,"name":"A very long name to see how it fits in the card, really long","save":"AoW-3fa2bc-5-A","faction":{"id":1,"name":"The Extraordinarily Long Confederation of the Southern Wastes"},"rank":"member"}]})");
   if (l.characters.size() != 3) { std::printf("a hostile save name was accepted\n"); return 1; }
   l.characters[0].saved = true; ui.setLobby(l); save("9-characters"); if (!ui.canGoOn()) { std::printf("cannot go on with the last character\n"); return 1; } ui.seconds = 5; save("9b-going-on"); ui.seconds = 0; ui.draw(c);
   auto find = [&](int x0, int x1, int y0, int y1, auto want) { for (int y = y0; y < y1; y += 6) for (int x = x0; x < x1; x += 10) { const Action a = ui.press(x, y); if (want(a)) return true; } return false; };
@@ -52,7 +52,9 @@ int main(int argc, char** argv) {
   for (uint32_t ch : std::initializer_list<uint32_t>{'Z', 'h', 'a', 'o', ' ', 'Y', 'u', 0xF1, 'n', 'x', 0x1F600, '<'}) ui.type(ch);
   ui.key(Key::Back); ui.key(Key::Fit); save("10-name"); if (ui.key(Key::Enter) != Action::None) return 1; save("11-nations"); ui.setWorld(first);
   if (!find(W * 7 / 10, W, 180, H - 100, [&](Action a) { return ui.typing() || a == Action::Play; }) || ui.order.find("\"none\"") == std::string::npos) { std::printf("no way to start alone: %s\n", ui.order.c_str()); return 1; }
-  std::printf("order: %s\n", ui.order.c_str()); l.code = "name_taken"; l.error = "taken"; ui.setLobby(l); save("12-refused"); l.error.clear();
+  std::printf("order: %s\n", ui.order.c_str()); l.code = "name_taken"; l.error = "taken"; ui.setLobby(l); save("12-refused"); l.error.clear(); l.code.clear(); ui.setLobby(l); ui.pickCharacter(3); save("15-founding");
+  if (!find(W * 7 / 10, W, H / 2, H - 40, [&](Action a) { return a == Action::Play; }) || ui.order.find("\"banner\"") == std::string::npos || ui.order.find("\"found\"") == std::string::npos) { std::printf("no way to found a nation under a banner: %s\n", ui.order.c_str()); return 1; }
+  std::printf("found: %s\n", ui.order.c_str()); l.characters[1].founding.ok = false; l.characters[1].founding.people = 6; l.characters[1].founding.players = 0; ui.setLobby(l); save("16-founding-not-yet"); ui.setLobby(l);
   g.stuck = true; g.start = "NEW GAME  >  Multiplayer"; ui.setGame(g); save("13-manual"); g.stuck = false; g.menu = false; g.character = "Zhao Yuñn"; g.savedAgo = 200; ui.setGame(g); save("14-playing"); g.menu = true; ui.setGame(g); ui.setLobby(l); ui.show(0);
 
   // commanding armies and governing

@@ -147,3 +147,12 @@ test('the Red Caravaneer keeps what he wins on the road, sells it, buys from dep
   assert.throws(() => act('Cao', { type: 'npc_sell', key: iron.key, n: 1e6 }), code('bad_request')); assert.throws(() => act('Cao', { type: 'npc_sell', key: iron.key, n: 999 }), code('no_goods'));
   for (const [q, re] of [['hola', /^Saludos, Cao Hero/], ['how much is insurance?', /Insurance pays/], ['guards', /A guard costs from \d+/], ['bandidos', /Peleas que este ha ganado en los caminos: \d+/], ['xyzzy', /does not understand/], ['', /Greetings/]]) assert.match(act('Cao', { type: 'talk', text: q }).reply, re, q);
 });
+
+test('who joins a nation is put down at its capital, once somebody has stood there', () => {
+  const { ref, players, caravan, act, see, id } = setup(), w = ref.w, nation = [...w.factions.values()].find((f) => f.ai), at = caravan.bridge.toGame(w, w.sites[nation.capital]);
+  const first = players.play(T3, { name: 'Sun', newName: 'Sun Ce', faction: { choice: 'join', id: nation.id } }); assert.deepEqual(first.character.spawn, { faction: nation.id, site: nation.capital, unknown: true }, 'nobody has been there yet');
+  assert.equal(see('Sun').you.spawn.unknown, true); act('Sun', { type: 'spawned' }); assert.equal(see('Sun').you.spawn, null);
+  act('Cao', { type: 'stock', character: id.Cao, cats: 0, goods: [], at: { x: at.x + 20000, y: 700, z: at.z } }); assert.equal(w.ground?.[nation.capital], undefined, 'too far from the middle of the place');
+  act('Cao', { type: 'stock', character: id.Cao, cats: 0, goods: [], at: { x: at.x + 300, y: 512.4, z: at.z - 200 } });
+  const next = players.play(T3, { name: 'Sun', newName: 'Sun Quan', faction: { choice: 'join', id: nation.id } }); assert.deepEqual(next.character.spawn, { faction: nation.id, site: nation.capital, x: at.x + 300, y: 512, z: at.z - 200 });
+});

@@ -49,6 +49,7 @@ class Ui : public RealmUi {
   bool wantsTrade() const { return tab == TRADE; }
   // for preview.cpp
   void tradePage(int i) { page_ = i; }
+  void pickCharacter(int id) { toFactions(id); }
   struct Some { std::string id, name; int n = 0, value = 0; }; // id: a key when giving, a kind when asking
   void compose(int to, int money, std::vector<Some> a, std::vector<Some> b) { to_ = to; giveCats = money; give_ = std::move(a); want_ = std::move(b); guards = 2; mercs = 1; insured = true; note.clear(); page_ = 1; }
   Action second() { return ask.empty() ? Action::None : now.text ? (cancel(), Action::None) : now.options.empty() ? (cancel(), Action::None) : answer(now.options[now.options.size() > 1 ? 1 : 0].value); }

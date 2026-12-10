@@ -133,6 +133,7 @@ class MapUi {
 
   bool onMap() const { return (tab == MAP || tab == COMMAND) && world; }
   std::string& written() { return field == 1 ? heroName : field == 2 ? nationName : field == 4 ? said : entry; }
+  Banner flag_ = presets()[0]; // the banner of the nation the player would found
   std::string said; bool alive_ = false; // said: what the player is writing to the caravaneer
   virtual Action spoke() { return Action::None; }
   double clock() const { if (clockAt >= 0) return clockAt; static const auto t0 = std::chrono::steady_clock::now(); return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); }
@@ -218,7 +219,7 @@ class MapUi {
   }
   Action play(const char* choice, int id) {
     if (lobby.busy || !game.menu || game.entering) return Action::None;
-    nlohmann::json f{{"choice", choice}}; if (id >= 0) f["id"] = id; if (!std::strcmp(choice, "found")) f["name"] = nationName;
+    nlohmann::json f{{"choice", choice}}; if (id >= 0) f["id"] = id; if (!std::strcmp(choice, "found")) { f["name"] = nationName; f["banner"] = bannerJson(flag_); }
     nlohmann::json j{{"faction", f}}; if (chosen >= 0) j["character"] = chosen; else { j["character"] = nullptr; j["newName"] = heroName; }
     order = j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace); lobby.busy = true; lobby.code.clear(); lobby.error.clear(); field = 0; return Action::Play;
   }
@@ -308,11 +309,32 @@ class MapUi {
     c.textMid({r.x + u(10), ty, r.w - u(20), u(24)}, c.ellipsis(p.name, u(17), r.w - u(20), true), u(17), rgb(TEXT), true);
     const std::string sub = p.faction.empty() ? t("No nation", "Sin nación") : (p.title.empty() ? t.rankName(p.rank) : t.title(p.title)) + " · " + p.faction; c.textMid({r.x + u(10), ty + u(24), r.w - u(20), u(20)}, c.ellipsis(sub, u(12), r.w - u(20)), u(12), rgb(p.faction.empty() ? DIM : GOLD));
   }
+  // Founding a nation: a name, a banner, and a town of one's own in Kenshi with enough people (the server says whether it is enough).
+  void founder(Canvas& c, Rect own) {
+    const int x = own.x + u(18), w = own.w - u(36); c.text(x, own.y + u(16), t("Found a nation", "Fundar una nación"), u(17), rgb(TEXT), true); input(c, {x, own.y + u(48), w, u(40)}, 2, nationName, t("Name of the nation", "Nombre de la nación"));
+    int y = own.y + u(102); c.text(x, y, t("BANNER", "ESTANDARTE"), u(11), rgb(DIM), true); y += u(22);
+    const int bw = u(78), bh = u(112); c.round({x - u(4), y - u(4), bw + u(8), bh + u(8)}, float(u(6)), rgb(0x0F1418)); drawBanner(c, {x + u(6), y + u(4), bw - u(12), bh - u(8)}, flag_, s);
+    const int gx = x + bw + u(14), cw = (x + w - gx - u(3) * u(6)) / 4, chh = std::min(u(52), (bh - u(6)) / 2);
+    for (size_t i = 0; i < presets().size(); i++) { const Banner& p = presets()[i]; const Rect q{gx + int(i % 4) * (cw + u(6)), y + int(i / 4) * (chh + u(6)), cw, chh}; const bool on_ = flag_.id == p.id; c.round(q, float(u(5)), rgb(on_ ? 0x3A2020 : over(q) ? 0x232E39 : CARD)); if (on_) c.outline(q, float(u(5)), rgb(0xE24A3A), 2 * s); drawBanner(c, {q.x + q.w / 2 - u(14), q.y + u(5), u(28), q.h - u(10)}, p, s); hit(q, [this, p] { flag_ = p; return Action::None; }); }
+    y += bh + u(12); const int sw_ = (w - 2 * u(6)) / 3; const auto own_ = [this] { if (flag_.id != "own") flag_.id = "own"; };
+    const auto next = [](const std::vector<uint32_t>& l, uint32_t v, uint32_t avoid) { size_t i = 0; while (i < l.size() && l[i] != v) i++; for (size_t k = 1; k <= l.size(); k++) { const uint32_t n = l[(i + k) % l.size()]; if (n != avoid) return n; } return v; };
+    button(c, {x, y, sw_, u(32)}, t("Emblem", "Emblema"), false, [this, own_] { own_(); const auto& e = emblems(); size_t i = 0; while (i < e.size() && e[i] != flag_.emblem) i++; flag_.emblem = e[(i + 1) % e.size()]; return Action::None; });
+    button(c, {x + sw_ + u(6), y, sw_, u(32)}, t("Field", "Fondo"), false, [this, own_, next] { own_(); flag_.field = next(banner_colours(), flag_.field, flag_.color); return Action::None; });
+    button(c, {x + 2 * (sw_ + u(6)), y, sw_, u(32)}, t("Colour", "Color"), false, [this, own_, next] { own_(); flag_.color = next(banner_colours(), flag_.color, flag_.field); return Action::None; }); y += u(44);
+    c.text(x, y, t("REQUIREMENTS", "REQUISITOS"), u(11), rgb(DIM), true); y += u(20); const Character* h = who(); const Founding f = h ? h->founding : Founding{};
+    auto need_ = [&](bool ok, const std::string& s_) { c.text(x, y, ok ? "✓" : "✗", u(14), rgb(ok ? GREEN : RED), true); for (const std::string& l : c.wrap(s_, u(12), w - u(22), 2)) { c.text(x + u(20), y + u(1), l, u(12), rgb(ok ? TEXT : DIM)); y += u(17); } y += u(4); };
+    bool can = true;
+    if (!h) { can = false; for (const std::string& l : c.wrap(t("A new character has no town yet. Start without a nation, build your own town in Kenshi, save, and come back here to found it.", "Un personaje nuevo aún no tiene ciudad. Empieza sin nación, construye tu ciudad en Kenshi, guarda y vuelve aquí para fundarla."), u(12), w, 4)) { c.text(x, y, l, u(12), rgb(GOLD)); y += u(17); } }
+    else if (f.known) { can = f.ok; need_(f.buildings >= f.needBuildings, t("Your own town in Kenshi: ", "Tu ciudad en Kenshi: ") + std::to_string(f.buildings) + " / " + std::to_string(f.needBuildings) + t(" buildings", " edificios")); need_(f.people >= f.needPeople, t("People there: ", "Gente allí: ") + std::to_string(f.people) + " / " + std::to_string(f.needPeople) + (f.players ? t(" (", " (") + std::to_string(f.players) + t(" players)", " jugadores)") : std::string())); }
+    need_(true, t("A banner", "Un estandarte")); (void)y;
+    const Rect go{x, own.y + own.h - u(54), w, u(40)}; if (can) button(c, go, t("Found and start", "Fundar y empezar"), true, [this] { return play("found", -1); });
+    else { c.round(go, float(u(7)), rgb(0x1F262E)); c.textMid(go, t("Not yet: see the requirements", "Aún no: mira los requisitos"), u(13), rgb(DIM), true); }
+  }
   void nations(Canvas& c, Rect b) {
-    const int side = u(360), gap = u(16), rh = u(56); const Rect alone{b.x + b.w - side, b.y, side, u(132)}, own{alone.x, alone.y + alone.h + gap, side, u(188)}, list{b.x, b.y, b.w - side - gap, b.h};
+    const int side = u(360), gap = u(16), rh = u(56); const Rect alone{b.x + b.w - side, b.y, side, u(132)}, own{alone.x, alone.y + alone.h + gap, side, std::max(u(188), b.h - u(132) - gap - u(52))}, list{b.x, b.y, b.w - side - gap, b.h};
     for (const Rect& r : {alone, own, list}) { c.round(r, float(u(10)), rgb(PANEL)); c.outline(r, float(u(10)), rgb(LINE)); }
     c.text(alone.x + u(18), alone.y + u(16), t("On your own", "Por tu cuenta"), u(17), rgb(TEXT), true); c.text(alone.x + u(18), alone.y + u(42), t("You can join or found one later.", "Puedes unirte o fundar una más tarde."), u(12), rgb(DIM)); button(c, {alone.x + u(18), alone.y + alone.h - u(54), side - u(36), u(40)}, t("Start without a nation", "Empezar sin nación"), true, [this] { return play("none", -1); });
-    c.text(own.x + u(18), own.y + u(16), t("Found a nation", "Fundar una nación"), u(17), rgb(TEXT), true); input(c, {own.x + u(18), own.y + u(48), side - u(36), u(40)}, 2, nationName, t("Name of the nation", "Nombre de la nación")); c.text(own.x + u(18), own.y + u(98), t("You get a small place near the start, and rule it.", "Recibes un lugar cerca del inicio, y tú gobiernas."), u(12), rgb(DIM)); button(c, {own.x + u(18), own.y + own.h - u(54), side - u(36), u(40)}, t("Found and start", "Fundar y empezar"), true, [this] { return play("found", -1); });
+    founder(c, own);
     button(c, {own.x, own.y + own.h + gap, u(130), u(36)}, t("Back", "Volver"), false, [this] { step = 0; chosen = -1; field = 0; lobby.error.clear(); return Action::None; });
     c.text(list.x + u(18), list.y + u(16), t("Join a nation", "Unirse a una nación"), u(17), rgb(TEXT), true); listR = {list.x + u(6), list.y + u(50), list.w - u(12), list.h - u(58)}; std::vector<const Faction*> open; if (world) for (const Faction& f : world->factions) if (f.open) open.push_back(&f);
     listMax = std::max(0, int(open.size()) * rh - listR.h); listScroll = std::clamp(listScroll, 0, listMax); c.clip(listR); if (open.empty()) c.textMid({listR.x, listR.y + u(40), listR.w, u(30)}, t("No nation takes players right now.", "Ahora mismo ninguna nación admite jugadores."), u(14), rgb(DIM));

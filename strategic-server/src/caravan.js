@@ -6,6 +6,7 @@ import { START } from './players.js';
 import { talk } from './talk.js';
 import { KEEPER, keeperCats, keeperOf, sellsFor, buysFor, COMPANIES, ESCORT, EVERY, RUNS, MAX_STOPS, PACKING, STOP, TRADING, TradeError, companyFee, escortFee, learnGoods, nameOf, powerOf, premiumFor, priceOf, progress, purseOf, reportStock, timing, tradeOf, valueOf, whereIs, worth, danger, chanceToLose } from './trade.js';
 
+export const GROUND_NEAR = 8000; // Kenshi units from the middle of a place
 const need = (ok, code, message) => { if (!ok) throw new BridgeError(code, message); };
 const CODE_MS = 10 * 60000, LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const isDiscord = (x) => typeof x === 'string' && /^\d{17,20}$/.test(x);
@@ -32,9 +33,15 @@ export class Caravan {
   goods(name, token) { const { w } = this.#player(name, token); return { goods: [...tradeOf(w).goods].map(([sid, g]) => ({ sid, name: g.name, value: g.value, ...(g.type != null ? { type: g.type } : {}) })) }; }
   act(token, body) { // { name, do: { type, … } }
     need(body && typeof body === 'object' && !Array.isArray(body), 'bad_request', 'a JSON object is required'); const { w, a, c } = this.#player(body.name, token), o = body.do; let r;
-    if (o?.type === 'link') r = { code: this.#code(a) }; else if (o?.type === 'unlink') { a.discord = null; r = {}; } else if (o?.type === 'stock') { try { need(o.character === c.id, 'other', 'that is another character'); r = reportStock(w, c.id, o); } catch (e) { throw e instanceof TradeError ? new BridgeError(e.code, e.message) : e; } } else if (o?.type === 'talk') r = { reply: talk(this.document(w, a, c), o.text, o.lang) }; else if (o?.type === 'goods') { try { r = { learned: learnGoods(w, o.goods) }; } catch (e) { throw e instanceof TradeError ? new BridgeError(e.code, e.message) : e; } }
+    if (o?.type === 'link') r = { code: this.#code(a) }; else if (o?.type === 'unlink') { a.discord = null; r = {}; } else if (o?.type === 'stock') { try { need(o.character === c.id, 'other', 'that is another character'); r = reportStock(w, c.id, o); this.#ground(w, o.at); } catch (e) { throw e instanceof TradeError ? new BridgeError(e.code, e.message) : e; } } else if (o?.type === 'spawned') { c.spawn = null; r = {}; } else if (o?.type === 'talk') r = { reply: talk(this.document(w, a, c), o.text, o.lang) }; else if (o?.type === 'goods') { try { r = { learned: learnGoods(w, o.goods) }; } catch (e) { throw e instanceof TradeError ? new BridgeError(e.code, e.message) : e; } }
     else r = this.#do(w, c.id, o);
     return { ok: true, ...r };
+  }
+
+  // Ground where somebody has stood, near the middle of a place of the map: where players joining a nation can be put down safely.
+  #ground(w, at) {
+    if (!at || ![at.x, at.y, at.z].every((v) => Number.isFinite(v) && Math.abs(v) < 1e7)) return; const s = this.bridge.siteAt(w, at.x, at.z), g = s && this.bridge.toGame(w, s);
+    if (g && Math.hypot(g.x - at.x, g.z - at.z) < GROUND_NEAR) (w.ground ||= {})[s.id] = { x: Math.round(at.x), y: Math.round(at.y), z: Math.round(at.z), day: w.tick };
   }
 
   // ── from Discord ──
@@ -89,7 +96,7 @@ export class Caravan {
     const t = tradeOf(w), p = purseOf(w, c.id), all = this.#people(w), me = c.id, here = this.site(w, me);
     return {
       season: w.era?.id ?? null, day: w.tick, speed: this.speed(),
-      you: { ...this.#profile(w, { a, c }), save: c.save, place: w.sites[here].name, depotValue: worth(w, p).depot, depot: p.goods.map((g) => this.#good(w, g)), has: (p.carried?.goods ?? []).map((g) => this.#good(w, g)), put: p.put, take: p.take, moving: p.moving?.txn ?? null, discord: !!a.discord },
+      you: { ...this.#profile(w, { a, c }), save: c.save, spawn: c.spawn ?? null, place: w.sites[here].name, depotValue: worth(w, p).depot, depot: p.goods.map((g) => this.#good(w, g)), has: (p.carried?.goods ?? []).map((g) => this.#good(w, g)), put: p.put, take: p.take, moving: p.moving?.txn ?? null, discord: !!a.discord },
       people: [...all.values()].filter((x) => x.a.character === x.c.id && x.c.id !== me).map((x) => this.#person(w, all, x.c.id)),
       trades: [...t.trades.values()].filter((d) => d.a === me || d.b === me || (d.state === 'open' && d.open)).sort((x, y) => y.id - x.id).slice(0, 60).map((d) => this.#trade(w, all, d, me)),
       shipments: [...t.shipments.values()].filter((s) => s.a === me || s.b === me).map((s) => this.#shipment(w, all, s, me)),
