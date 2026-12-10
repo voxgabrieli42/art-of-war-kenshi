@@ -8,12 +8,12 @@
   :root {
     --bg:#14161a; --panel:#1b1e24; --panel2:#23272f; --line:#2f343d; --text:#e6e3dc; --dim:#9a9a94;
     --war:#ff5a52; --conquest:#ff9f43; --diplomacy:#4dc3ff; --growth:#6fd47a; --upheaval:#c58bff; --disaster:#e6d34d; --other:#888;
-    --trade:#e6c35a; --bounty:#ff7ab6; --intrigue:#5ee0c0; --presence:#a0a0ff; --law:#d6a65c; --court:#8ec9c9;
+    --trade:#e6c35a; --bounty:#ff7ab6; --intrigue:#5ee0c0; --presence:#a0a0ff; --law:#d6a65c; --court:#8ec9c9; --edict:#d9b3ff;
   }
   @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) {
     --bg:#f2efe8; --panel:#fbf9f4; --panel2:#ebe6db; --line:#d4cdbd; --text:#26231d; --dim:#6c675c;
     --war:#c8372f; --conquest:#bf6a12; --diplomacy:#1273a8; --growth:#2e8a3c; --upheaval:#7a3fb3; --disaster:#8c7a00;
-    --trade:#8c6d00; --bounty:#b0287a; --intrigue:#0f7d68; --presence:#4a4ab0; --law:#8a5a12; --court:#2f7f7f; } }
+    --trade:#8c6d00; --bounty:#b0287a; --intrigue:#0f7d68; --presence:#4a4ab0; --law:#8a5a12; --court:#2f7f7f; --edict:#7240a8; } }
   * { box-sizing:border-box; }
   body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 system-ui,sans-serif; }
   header { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--panel); position:sticky; top:0; z-index:5; }
@@ -99,8 +99,8 @@
 <script>
 (() => {
   'use strict';
-  const CATS = ['war', 'conquest', 'diplomacy', 'trade', 'bounty', 'intrigue', 'law', 'court', 'growth', 'upheaval', 'disaster', 'presence'];
-  const CATLABEL = { war: 'War', conquest: 'Conquest', diplomacy: 'Diplomacy', trade: 'Trade', bounty: 'Bounties', intrigue: 'Intrigue', growth: 'Growth', upheaval: 'Upheaval', disaster: 'Disaster', presence: 'Presence', law: 'Law', court: 'Court', other: 'Other' };
+  const CATS = ['war', 'conquest', 'diplomacy', 'trade', 'bounty', 'intrigue', 'law', 'court', 'edict', 'growth', 'upheaval', 'disaster', 'presence'];
+  const CATLABEL = { war: 'War', conquest: 'Conquest', diplomacy: 'Diplomacy', trade: 'Trade', bounty: 'Bounties', intrigue: 'Intrigue', growth: 'Growth', upheaval: 'Upheaval', disaster: 'Disaster', presence: 'Presence', law: 'Law', court: 'Court', edict: 'Edicts', other: 'Other' };
   const TIERS = ['camp', 'outpost', 'village', 'town', 'city'];
   const $ = (id) => document.getElementById(id);
   const hue = (id) => (id * 137.508) % 360;

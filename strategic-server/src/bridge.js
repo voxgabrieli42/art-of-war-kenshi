@@ -6,12 +6,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { addPlayerFaction, issueOrder, setPlayerOnline, commitCrime, rulerOf, seasonOf, lordOf, atWar, OFFENCES } from './sim.js';
+import { addPlayerFaction, breakaway, NEWCOMER_DAYS, newcomer, issueOrder, setPlayerOnline, commitCrime, rulerOf, seasonOf, lordOf, atWar, OFFENCES } from './sim.js';
 
 export const PROTOCOL = 1;
 export const MAX_LINE = 64 * 1024;
 const BUFFER_SIZE = 5000;
-const HIDDEN = new Set(['intrigue', 'presence']); // secrets stay on the strategic side (fog of war)
+export const HIDDEN = new Set(['intrigue', 'presence', 'edict']); // secrets stay on the strategic side (fog of war); an edict is known abroad when a messenger takes it there
 // A CANDIDATE for the world bounds in Kenshi units, from one community report (a Steam post puts the map corner at
 // -147456,-147456, units of 1/10 m): UNVERIFIED. It stays flagged uncalibrated until measured with tools/calibrate-map.js.
 export const DEFAULT_MAP = { minX: -147456, maxX: 147456, minZ: -147456, maxZ: 147456, calibrated: false };
@@ -76,12 +76,14 @@ export function loadOrCreateKey(file) {
 // ───────────── Validation ─────────────
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) < 1e7;
 const isUid = (v) => typeof v === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(v);
-const cleanName = (v, max = 30) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, max) : '');
+export const cleanName = (v, max = 30) => (typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, max) : '');
 export const cleanOrder = (o) => {
   need(o && typeof o === 'object' && typeof o.type === 'string', 'bad_order', 'order.type is required');
   const out = {};
-  for (const k of ['type', 'job', 'rank', 'offence', 'punishment', 'building', 'name', 'kind']) if (typeof o[k] === 'string') out[k] = o[k].slice(0, 40);
-  for (const k of ['member', 'site', 'from', 'to', 'amount', 'days', 'army', 'general']) if (isNum(o[k])) out[k] = o[k];
+  for (const k of ['type', 'job', 'rank', 'offence', 'punishment', 'building', 'kind', 'office', 'edict', 'proposal', 'means', 'movement', 'method', 'order', 'role', 'as']) if (typeof o[k] === 'string') out[k] = o[k].slice(0, 40);
+  for (const k of ['name', 'text']) if (typeof o[k] === 'string') out[k] = cleanName(o[k], k === 'text' ? 160 : 40); // other players read these
+  for (const k of ['member', 'site', 'from', 'to', 'amount', 'days', 'army', 'general', 'faction', 'unit', 'with', 'band', 'id', 'target', 'war', 'cities', 'politics']) if (isNum(o[k])) out[k] = o[k];
+  for (const k of ['on', 'force']) if (typeof o[k] === 'boolean') out[k] = o[k];
   return out;
 };
 
@@ -236,27 +238,14 @@ export class Bridge {
 
       found_faction: (s, m, w) => {
         const a = this.#mine(w, s, m.uid);
-        need(a.faction == null, 'already_member', 'leave your faction first');
         need(isNum(m.x) && isNum(m.z) || a.pos, 'need_position', 'a position is required to found a faction');
-        const p = isNum(m.x) ? { x: m.x, z: m.z } : a.pos;
-        const site = this.#nearestFree(w, p.x, p.z);
-        need(site, 'no_land', 'there is no unclaimed land left to settle');
-        const name = cleanName(m.name, 40) || `${a.name}'s Banner`;
-        need(!w.usedNames.has(name), 'name_taken', 'that faction name is taken');
-        const f = addPlayerFaction(w, { siteId: site.id, name, ruler: a.name });
-        a.faction = f.id; a.member = rulerOf(f).id; a.site = site.id; f.online = true;
+        this.found(w, a, { name: m.name, ruler: this.#heroOf(a), at: isNum(m.x) ? { x: m.x, z: m.z } : a.pos });
         return { player: this.#state(w, a) };
       },
 
       join_faction: (s, m, w) => {
         const a = this.#mine(w, s, m.uid);
-        need(a.faction == null, 'already_member', 'leave your faction first');
-        const f = w.factions.get(m.faction);
-        need(f, 'no_such_faction', 'unknown faction');
-        need(f.ai, 'closed', 'only non-player nations accept recruits this way');
-        const r = issueOrder(w, f.id, { type: 'recruit', name: a.name, kind: 'player' });
-        need(r.ok, 'refused', r.reason);
-        a.faction = f.id; a.member = r.member;
+        this.enlist(w, a, m.faction, this.#heroOf(a));
         return { player: this.#state(w, a) };
       },
 
@@ -273,14 +262,38 @@ export class Bridge {
 
       command: (s, m, w) => {
         const a = this.#mine(w, s, m.uid);
-        need(a.faction != null, 'no_faction', 'you are not in a faction');
-        const f = w.factions.get(a.faction);
-        need(f && f.members.some((x) => x.id === a.member), 'no_faction', 'you are no longer a member');
-        const r = issueOrder(w, a.faction, { ...cleanOrder(m.order), actor: a.member });
-        return { order: r };
+        return { order: this.order(w, a, m.order) };
       },
     };
   }
+
+  // ── used by the messages above and by players.js ──
+  seat(w, a) { // the nation and the member of a player
+    need(a.faction != null, 'no_faction', 'you are not in a faction');
+    const f = w.factions.get(a.faction), m = f?.members.find((x) => x.id === a.member);
+    need(m, 'no_faction', 'you are no longer a member'); return { f, m };
+  }
+  order(w, a, o) { const { f, m } = this.seat(w, a); return issueOrder(w, f.id, { ...cleanOrder(o), actor: m.id }); }
+  #heroOf(a) { return a.characters?.find((c) => c.id === a.character)?.name ?? a.name; }
+  found(w, a, { name: wanted, ruler, at }) {
+    need(a.faction == null, 'already_member', 'leave your faction first');
+    const name = cleanName(wanted, 40) || `${ruler}'s Banner`;
+    need(!w.usedNames.has(name), 'name_taken', 'that faction name is taken');
+    const m = this.map, site = this.#nearestFree(w, at.x, at.z) ?? breakaway(w, ((at.x - m.minX) / (m.maxX - m.minX)) * w.size, ((at.z - m.minZ) / (m.maxZ - m.minZ)) * w.size);
+    need(site, 'no_land', 'there is no land left to settle');
+    const f = addPlayerFaction(w, { siteId: site.id, name, ruler });
+    a.faction = f.id; a.member = rulerOf(f).id; a.site = site.id; f.online = true; f.protectedUntil = w.tick + NEWCOMER_DAYS;
+  }
+  enlist(w, a, faction, name) {
+    need(a.faction == null, 'already_member', 'leave your faction first');
+    const f = w.factions.get(faction);
+    need(f, 'no_such_faction', 'unknown faction');
+    need(f.ai, 'closed', 'only non-player nations accept recruits this way');
+    const r = issueOrder(w, f.id, { type: 'recruit', name, kind: 'player' });
+    need(r.ok, 'refused', r.reason);
+    a.faction = f.id; a.member = r.member;
+  }
+  swap(w, before, now) { this.#presence(w, before, false); this.#presence(w, now, true); } // the player changed character
 
   // ── helpers ──
   #mine(w, s, uid) {
@@ -297,6 +310,12 @@ export class Bridge {
 
   // Convert between Kenshi coordinates and the strategic map.
   toGame(w, site) { const m = this.map; return { x: Math.round(m.minX + (site.x / w.size) * (m.maxX - m.minX)), z: Math.round(m.minZ + (site.y / w.size) * (m.maxZ - m.minZ)) }; }
+  // Where a connected player is on the strategic map. null until the game has told: a player in the main menu is reported at 0, 0.
+  whereIs(w, a) {
+    if (!a.online || !a.pos || (a.pos.x === 0 && a.pos.z === 0)) return null;
+    const m = this.map, on = (v, lo, hi) => Number((Math.max(0, Math.min(1, (v - lo) / (hi - lo))) * w.size).toFixed(1)), site = this.siteAt(w, a.pos.x, a.pos.z);
+    return { x: on(a.pos.x, m.minX, m.maxX), y: on(a.pos.z, m.minZ, m.maxZ), site, relation: this.#relation(w, a.faction, site.owner) };
+  }
   siteAt(w, x, z) {
     const m = this.map, ax = ((x - m.minX) / (m.maxX - m.minX)) * w.size, ay = ((z - m.minZ) / (m.maxZ - m.minZ)) * w.size;
     let best = null, bd = Infinity;
@@ -331,7 +350,7 @@ export class Bridge {
     const f = a.faction != null ? w.factions.get(a.faction) : null, mem = f?.members.find((x) => x.id === a.member);
     return {
       uid: a.uid, name: a.name, online: a.online,
-      faction: f ? { id: f.id, name: f.name, title: f.leader, kind: f.kind, treasury: Math.round(f.treasury), justice: Math.round(f.justice), laws: f.laws } : null,
+      faction: f ? { id: f.id, name: f.name, title: f.leader, kind: f.kind, treasury: Math.round(f.treasury), justice: Math.round(f.justice), laws: f.laws, protectedDays: newcomer(w, f) ? f.protectedUntil - w.tick : 0 } : null,
       member: mem ? { id: mem.id, rank: mem.rank, job: mem.job, loyalty: Math.round(mem.loyalty), jailed: mem.jail ? { until: mem.jail.until, offence: mem.jail.offence } : null } : null,
     };
   }

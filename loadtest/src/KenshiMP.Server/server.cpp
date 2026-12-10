@@ -284,6 +284,21 @@ void GameServer::HandleDisconnect(ENetPeer* peer) {
         AowLeave(*player);
 #endif
 
+#ifdef AOW_BRIDGE
+        // AOW: every client brings its characters back from its own saved game and registers them again on joining. Keeping the
+        // old ones here would add a motionless copy of the whole squad at every visit, so they leave with their player.
+        {
+            std::vector<EntityID> gone;
+            for (auto& [eid, entity] : m_entities) if (entity.owner == player->id) gone.push_back(eid);
+            for (EntityID eid : gone) {
+                m_entities.erase(eid);
+                PacketWriter w; w.WriteHeader(MessageType::S2C_EntityDespawn); w.WriteU32(eid); w.WriteU8(0);
+                BroadcastExcept(player->id, w.Data(), w.Size(), KMP_CHANNEL_RELIABLE_ORDERED, ENET_PACKET_FLAG_RELIABLE);
+            }
+            if (!gone.empty()) spdlog::info("GameServer: {} entities left with player '{}'", gone.size(), player->name);
+        }
+#endif
+
         // Preserve entities for reconnection — mark them as unowned and record
         // the player→entity mapping so the player can reclaim them later.
         std::vector<EntityID> ownedIds;
@@ -727,6 +742,9 @@ void GameServer::HandleHandshake(ENetPeer* peer, PacketReader& reader) {
         spdlog::info("GameServer: Sent world options (mask 0x{:X}) to '{}'", wo.presentMask, player.name);
     }
 
+#ifdef AOW_BRIDGE
+    hostChanged = true; // AOW: every client needs the message, see BroadcastHostAssignment
+#endif
     if (hostChanged) {
         BroadcastHostAssignment();
     }
@@ -747,6 +765,9 @@ void GameServer::HandleHandshake(ENetPeer* peer, PacketReader& reader) {
 
         int slot = (id - 1) % numFactions;
         if (slot < 0) slot = 0;
+#ifdef AOW_BRIDGE
+        slot = 0; // AOW: always the same one, or a saved game would belong to another faction the next time; see NextPlayerId
+#endif
         const char* factionStr = factionStrings[slot];
         size_t factionLen = strlen(factionStr);
 
@@ -994,6 +1015,7 @@ void GameServer::HandleChatMessage(ConnectedPlayer& player, PacketReader& reader
     if (message.empty()) return;
 #ifdef AOW_BRIDGE
     if (AowChat(player, message)) return; // /aow commands go to the strategic server, not to other players
+    if (message[0] != '\x01') for (char& c : message) if (static_cast<unsigned char>(c) < 32 || c == 127) c = ' '; // clients write chat to the log their plugin reads: one message, one line
 #endif
 
     if (message[0] != '\x01')  // \x01-prefixed = hidden data (appearance sync)
@@ -1182,6 +1204,16 @@ void GameServer::BroadcastTimeSync() {
 }
 
 void GameServer::BroadcastHostAssignment() {
+#ifdef AOW_BRIDGE
+    // AOW: a client that is not the host teleports to the first other player it hears of, losing the place where it saved.
+    // So each client is told that it is the host itself. The server checks admin rights against m_hostPlayerId, not this.
+    for (auto& [pid, p] : m_players) {
+        PacketWriter w; w.WriteHeader(MessageType::S2C_HostAssignment);
+        MsgHostAssignment m{}; m.newHostPlayerId = pid; w.WriteRaw(&m, sizeof(m));
+        SendTo(pid, w.Data(), w.Size(), KMP_CHANNEL_RELIABLE_ORDERED, ENET_PACKET_FLAG_RELIABLE);
+    }
+    return;
+#endif
     PacketWriter writer;
     writer.WriteHeader(MessageType::S2C_HostAssignment);
     MsgHostAssignment msg{};
@@ -1581,6 +1613,11 @@ ConnectedPlayer* GameServer::GetPlayer(PlayerID id) {
 }
 
 PlayerID GameServer::NextPlayerId() {
+#ifdef AOW_BRIDGE
+    // AOW: kenshi-online.mod has two player factions. Everybody plays as the first; a client draws other players with template
+    // (id - 1) % 2, so even ids make them all members of the second and never of the player's own squad.
+    if (m_nextPlayerId % 2 == 1) m_nextPlayerId++;
+#endif
     return m_nextPlayerId++;
 }
 
@@ -1622,6 +1659,10 @@ void GameServer::LoadWorld() {
         m_timeOfDay = loadedTime;
         m_weatherState = loadedWeather;
         m_nextEntityId = loadedNextId;
+#ifdef AOW_BRIDGE
+        if (!m_entities.empty()) spdlog::info("GameServer: dropped {} characters of players who are not here", m_entities.size());
+        m_entities.clear(); m_savedPlayers.clear(); // AOW: clients register their own again, see HandleDisconnect
+#endif
         spdlog::info("GameServer: Loaded world from '{}' ({} entities, {} saved players, time={:.2f})",
                      savePath, m_entities.size(), m_savedPlayers.size(), m_timeOfDay);
     } else {

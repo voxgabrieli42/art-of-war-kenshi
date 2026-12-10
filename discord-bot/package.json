@@ -1,0 +1,11 @@
+{
+  "name": "crimson-caravan",
+  "version": "1.0.0",
+  "description": "Crimson Caravan, the trade bot of Art of War Kenshi",
+  "private": true,
+  "type": "module",
+  "main": "bot.js",
+  "engines": { "node": ">=18" },
+  "scripts": { "start": "node bot.js", "test": "node --test" },
+  "dependencies": { "ws": "^8.18.0" }
+}

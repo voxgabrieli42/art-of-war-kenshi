@@ -33,6 +33,7 @@ export function deserialize(text) {
 // defaults so an old world keeps running under new code instead of crashing on the first tick.
 function migrate(w) {
   w.vassals ||= new Map(); w.armies ||= new Map(); w.nextArmyId ||= 1; w.accounts ||= new Map();
+  w.messengers ||= new Map(); w.nextMessengerId ||= 1; w.plots ||= new Map(); w.nextPlotId ||= 1;
   w.routes ||= new Map(); w.bounties ||= []; w.nextBountyId ||= 1; w.nextMemberId ||= 1;
   w.activity ??= 1; w.onlinePlayers ??= 0; w.chronicle ||= new Map(); w.truces ||= new Map(); w.alliances ||= new Set();
   for (const war of w.wars.values()) { war.score ||= { [war.a]: 0, [war.b]: 0 }; war.reason ||= 'conquest'; }

@@ -12,3 +12,4 @@ loadtest/vendor/
 loadtest/build/
 loadtest/bin/
 loadtest/run/
+client/battlemap/build/

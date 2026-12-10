@@ -1,8 +1,11 @@
 // Armies: mobile forces raised from garrisons, led by a general from the court, that march across the
 // map, live off supply, besiege places and fight field battles. Imports from sim.js and hierarchy.js
 // are used only inside functions (the modules import each other).
-import { log, sitesOf, atWar, allied, SN, clamp, key, capture } from './sim.js';
-import { getMods, memberOf, RANK_LEVEL } from './hierarchy.js';
+import { log, sitesOf, atWar, allied, SN, clamp, key, capture, shareLoss } from './sim.js';
+import { getMods, memberOf, RANK_LEVEL, rulerOf, succeedRuler } from './hierarchy.js';
+import { available, spend, minor } from './empire.js';
+import { militia } from './colonies.js';
+import { tactics, settleUnits, eliteFactor, commandBonus, marchFactor, aiCommanders, inPerson } from './units.js';
 
 const TERRAIN_MOVE = { plains: 1, forest: 1.3, desert: 1.2, hills: 1.5, swamp: 1.8, mountain: 2.2 };
 export const SEASONS = ['spring', 'summer', 'autumn', 'winter'];
@@ -33,7 +36,7 @@ function findPath(w, army, target) {
   return path;
 }
 
-const generalFactor = (w, f, army) => { const m = army.general != null ? memberOf(f, army.general) : null; return m ? 0.8 + 0.4 * m.skill : 0.8; };
+const generalFactor = (w, f, army) => { const m = army.general != null ? memberOf(f, army.general) : null; return (m ? 0.8 + 0.4 * m.skill : 0.8) * commandBonus(f, army) * eliteFactor(army); };
 const busyGenerals = (w, fid) => new Set(armiesOf(w, fid).map((a) => a.general).filter((g) => g != null));
 
 function chooseGeneral(w, f, wanted) {
@@ -41,31 +44,32 @@ function chooseGeneral(w, f, wanted) {
   if (wanted != null) {
     const m = memberOf(f, wanted);
     if (!m) return { err: 'unknown general' };
-    if (m.jail || busy.has(m.id) || RANK_LEVEL[m.rank] < 2 || m.rank === 'ruler') return { err: 'that member cannot lead an army right now' };
+    if (m.jail || busy.has(m.id) || RANK_LEVEL[m.rank] < 2 || (m.rank === 'ruler' && !inPerson(w, f)) || minor(w, m) || m.mission != null) return { err: 'that member cannot lead an army right now' };
     return { id: m.id };
   }
-  const pool = f.members.filter((m) => !m.jail && !busy.has(m.id) && m.rank !== 'ruler' && RANK_LEVEL[m.rank] >= 2);
+  const pool = f.members.filter((m) => !m.jail && !busy.has(m.id) && m.rank !== 'ruler' && RANK_LEVEL[m.rank] >= 2 && !minor(w, m) && m.mission == null && (!m.office || m.office === 'field_commander' || m.office === 'cavalry_general'));
   const score = (m) => (m.rank === 'marshal' ? 3 : m.job === 'soldier' ? 2 : 1) * 10 + m.skill * 5 + m.loyalty * 0.05;
   const best = pool.sort((a, b) => score(b) - score(a))[0];
   return { id: best ? best.id : null };
 }
 
-export function raiseArmy(w, factionId, { from, troops, general } = {}) {
+export function raiseArmy(w, factionId, { from, troops, general, escort = false } = {}) {
   const f = w.factions.get(factionId), s = w.sites[from];
   if (!f) return fail('unknown faction');
   if (!s || s.owner !== factionId) return fail('not one of your places');
-  if (armiesOf(w, factionId).length >= maxArmies(w, f)) return fail('you cannot field more armies');
+  if (armiesOf(w, factionId).filter((a) => !a.detached).length >= maxArmies(w, f)) return fail('you cannot field more armies');
   const n = Math.floor(troops ?? s.garrison * 0.6);
   if (n < 5) return fail('too few troops to form an army');
   if (n > s.garrison * 0.8) return fail('the garrison cannot spare that many');
-  if (f.treasury < 2 * n) return fail('not enough gold to equip them');
+  if (available(f, 'war') < 2 * n) return fail('not enough gold to equip them');
   const g = chooseGeneral(w, f, general);
   if (g.err) return fail(g.err);
-  s.garrison -= n; f.treasury -= 2 * n;
-  const army = { id: w.nextArmyId++, faction: factionId, general: g.id, troops: n, morale: 80, supply: 20, site: from, path: [], progress: 0, mission: 'idle', target: null, born: w.tick, idleSince: w.tick, fought: 0 };
+  const leader = g.id != null ? memberOf(f, g.id) : null, elite = escort && leader?.rank === 'ruler' && f.empire && from === f.capital ? Math.floor(f.empire.guard * 0.8) : 0; // the capital army goes with the emperor
+  s.garrison -= n; spend(f, 'war', 2 * n); if (elite) f.empire.guard -= elite;
+  const army = { id: w.nextArmyId++, faction: factionId, general: g.id, troops: n + elite, ...(elite ? { elite } : {}), morale: leader?.rank === 'ruler' ? 92 : 80, supply: 20, site: from, path: [], progress: 0, mission: 'idle', target: null, born: w.tick, idleSince: w.tick, fought: 0 };
   w.armies.set(army.id, army);
   const gm = g.id != null ? memberOf(f, g.id) : null;
-  if (n >= 20 || !(f.ai || f.bot)) log(w, 'army_raised', `${f.name} raised an army of ${n} at ${SN(w, from)}${gm ? ` under ${gm.rank} ${gm.name}` : ' with no appointed general'}`, { faction: factionId, site: from }); // small raids are not news
+  if (n >= 20 || !(f.ai || f.bot)) log(w, 'army_raised', `${f.name} raised an army of ${n + elite} at ${SN(w, from)}${gm ? ` under ${gm.rank} ${gm.name}${gm.rank === 'ruler' ? ' in person' : ''}` : ' with no appointed general'}`, { faction: factionId, site: from }); // small raids are not news
   return { ok: true, army: army.id, general: g.id };
 }
 
@@ -100,8 +104,14 @@ export function disbandArmy(w, armyId) {
   if (!army) return fail('unknown army');
   const s = w.sites[army.site];
   w.armies.delete(armyId);
-  if (s.owner === army.faction) s.garrison += army.troops; // the soldiers go back to the garrison
+  if (s.owner === army.faction) sendHome(w, army, s); // the soldiers go back to the garrison
   return { ok: true, returned: s.owner === army.faction ? Math.round(army.troops) : 0 };
+}
+
+function sendHome(w, army, s) { // what is left of the capital army goes back to the palace
+  const f = w.factions.get(army.faction), elite = f.empire ? Math.min(army.elite || 0, army.troops) : 0;
+  if (elite) f.empire.guard += elite;
+  s.garrison += army.troops - elite;
 }
 
 // ───────────── Per-day simulation ─────────────
@@ -109,7 +119,8 @@ function rout(w, army, f) {
   const gm = army.general != null ? memberOf(f, army.general) : null;
   army.troops *= 0.7; army.morale = 30; f.armyCooldown = w.tick + 25; // a beaten nation needs time to recover
   let lost = '';
-  if (gm && w.rng.chance(0.25)) { f.members.splice(f.members.indexOf(gm), 1); army.general = null; lost = `; general ${gm.name} was lost in the rout`; }
+  if (gm?.rank === 'ruler') { if (gm.kind !== 'player' && w.rng.chance(0.12)) { army.general = null; lost = `; ${gm.name} fell at the head of the troops`; succeedRuler(w, f); } }
+  else if (gm && w.rng.chance(0.25)) { f.members.splice(f.members.indexOf(gm), 1); army.general = null; lost = `; general ${gm.name} was lost in the rout`; }
   log(w, 'army_routed', `The army of ${f.name} broke and fled from ${SN(w, army.site)}${lost}`, { faction: f.id, site: army.site });
   if (army.troops < 3) { w.armies.delete(army.id); return; }
   retreatArmy(w, army.id);
@@ -118,8 +129,8 @@ function rout(w, army, f) {
 function fieldBattle(w, A, B) {
   const fa = w.factions.get(A.faction), fb = w.factions.get(B.faction), site = w.sites[A.site];
   const pow = (x, f) => x.troops * (0.5 + x.morale / 200) * generalFactor(w, f, x) * (site.owner === x.faction ? 1.2 * site.defense : 1);
-  const pa = pow(A, fa), pb = pow(B, fb);
-  const la = pb * 0.15 * w.rng.range(0.8, 1.2), lb = pa * 0.15 * w.rng.range(0.8, 1.2);
+  const ta = tactics(fa, A), tb = tactics(fb, B), pa = pow(A, fa) * (ta.attack + ta.defence) / 2, pb = pow(B, fb) * (tb.attack + tb.defence) / 2;
+  const la = (pow(B, fb) * tb.attack * 0.15 * ta.loss / ta.defence) * w.rng.range(0.8, 1.2), lb = (pow(A, fa) * ta.attack * 0.15 * tb.loss / tb.defence) * w.rng.range(0.8, 1.2);
   A.troops = Math.max(0, A.troops - la); B.troops = Math.max(0, B.troops - lb);
   A.morale = clamp(A.morale + (pa >= pb ? -1 : -6), 0, 100); B.morale = clamp(B.morale + (pb > pa ? -1 : -6), 0, 100);
   const war = w.wars.get(key(A.faction, B.faction));
@@ -129,13 +140,13 @@ function fieldBattle(w, A, B) {
 }
 
 function siegeRound(w, army, f, here) {
-  const def = w.factions.get(here.owner);
-  const A = army.troops * (0.5 + army.morale / 200) * generalFactor(w, f, army) * (army.supply > 0 ? 1 : 0.6);
-  const works = 1 + 0.35 * here.buildings.wall + 0.6 * here.buildings.fort;
-  const D = (here.garrison + here.pop * 0.02) * here.defense * works * getMods(def).defense;
+  const def = w.factions.get(here.owner), tac = tactics(f, army);
+  const A = tac.attack * army.troops * (0.5 + army.morale / 200) * generalFactor(w, f, army) * (army.supply > 0 ? 1 : 0.6);
+  const works = 1 + (0.35 * here.buildings.wall + 0.6 * here.buildings.fort) * (1 - tac.works);
+  const D = (here.garrison + here.pop * 0.02 + militia(here)) * here.defense * works * getMods(def).defense;
   const dmgDef = (A * 0.12 * w.rng.range(0.8, 1.2)) / (works * here.defense);
-  const dmgAtk = D * 0.1 * w.rng.range(0.8, 1.2) + army.troops * 0.008 * (here.buildings.wall + here.buildings.fort); // storming walls is costly
-  here.garrison = Math.max(0, here.garrison - dmgDef);
+  const dmgAtk = (D * 0.1 * tac.loss / tac.defence) * w.rng.range(0.8, 1.2) + army.troops * 0.008 * (here.buildings.wall + here.buildings.fort); // storming walls is costly
+  here.garrison = Math.max(0, here.garrison - shareLoss(here, dmgDef));
   if (here.garrison === 0) here.pop = Math.max(1, here.pop - dmgDef * 0.1);
   army.troops = Math.max(0, army.troops - dmgAtk);
   army.morale = clamp(army.morale + (dmgDef > dmgAtk ? 2 : -2) - 0.4, 0, 100); // a long siege wears morale down
@@ -156,12 +167,13 @@ export function stepArmies(w) {
     const f = w.factions.get(army.faction);
     if (!f || !w.armies.has(army.id)) { w.armies.delete(army.id); continue; }
     if (army.general != null) { const m = memberOf(f, army.general); if (!m || m.jail) army.general = null; }
-    f.treasury -= army.troops * 0.05;
+    spend(f, 'war', army.troops * 0.05); settleUnits(army); const tac = tactics(f, army); if (army.elite) army.elite = Math.min(army.elite, army.troops);
     if (f.treasury < 0) { army.morale = clamp(army.morale - 1.5, 0, 100); army.troops *= 0.99; }
     let here = w.sites[army.site];
     const friendly = here.owner === f.id || (here.owner != null && allied(w, f.id, here.owner));
     if (friendly) army.supply = Math.min(20, army.supply + 3);
-    else { army.supply -= season.attr > 1 ? 1.5 : 1; if (army.supply <= 0) { army.troops *= 1 - 0.03 * season.attr; army.morale = clamp(army.morale - 2, 0, 100); } }
+    else { army.supply = Math.min(20, army.supply - (season.attr > 1 ? 1.5 : 1) + tac.supply); if (army.supply <= 0) { army.troops *= 1 - 0.03 * season.attr; army.morale = clamp(army.morale - 2, 0, 100); } }
+    if (tac.morale) army.morale = clamp(army.morale + tac.morale, 0, 90);
     // Armies of warring nations at the same place fight a field battle first.
     let engaged = false;
     for (const other of w.armies.values()) {
@@ -175,7 +187,7 @@ export function stepArmies(w) {
       else if (army.path.length) {
         const next = army.path[0];
         if (!passable(w, army, next)) { army.path = []; army.mission = 'idle'; army.idleSince = w.tick; }
-        else if (++army.progress >= hopCost(w, army.site, next)) {
+        else if (++army.progress >= Math.max(1, Math.round(hopCost(w, army.site, next) * marchFactor(f, army)))) {
           army.progress = 0; army.site = army.path.shift(); here = w.sites[army.site];
           const o = here.owner;
           if (o != null && o !== f.id && atWar(w, f.id, o)) { army.path = []; army.mission = 'siege'; log(w, 'army_arrived', `${f.name}'s army reached ${SN(w, army.site)} and laid siege to it`, { a: f.id, b: o, site: army.site }); }
@@ -186,7 +198,7 @@ export function stepArmies(w) {
     if (!w.armies.has(army.id)) continue;
     if (army.troops < 3) {
       w.armies.delete(army.id);
-      if (w.sites[army.site].owner === f.id) w.sites[army.site].garrison += army.troops; // a spent force simply rejoins the garrison
+      if (w.sites[army.site].owner === f.id) sendHome(w, army, w.sites[army.site]); // a spent force simply rejoins the garrison
       else log(w, 'army_routed', `The army of ${f.name} was destroyed at ${SN(w, army.site)}`, { faction: f.id, site: army.site });
       continue;
     }
@@ -230,10 +242,12 @@ export function aiArmies(w, f) {
       else if (!ownIds.has(a.site) && w.tick - a.idleSince > 10) retreatArmy(w, a.id);
     }
   }
-  if (atWarNow && f.treasury > 150 && (f.armyCooldown || 0) <= w.tick && armiesOf(w, f.id).length < maxArmies(w, f)) {
+  if (f.empire) aiCommanders(w, f);
+  if (atWarNow && available(f, 'war') > 150 && (f.armyCooldown || 0) <= w.tick && armiesOf(w, f.id).filter((a) => !a.detached).length < maxArmies(w, f)) {
     const src = sitesOf(w, f).filter((s) => s.garrison >= 14).sort((a, b) => b.garrison - a.garrison)[0];
     if (src) {
-      const r = raiseArmy(w, f.id, { from: src.id, troops: Math.floor(src.garrison * 0.6) });
+      const r0 = rulerOf(f), self = f.empire && src.id === f.capital && !r0.jail && !minor(w, r0) && !armiesOf(w, f.id).some((a) => a.general === r0.id) && w.rng.chance(f.archetype === 'warmonger' ? 0.5 : 0.1); // the emperor rides out
+      const r = raiseArmy(w, f.id, { from: src.id, troops: Math.floor(src.garrison * 0.6), ...(self ? { general: r0.id, escort: true } : {}) });
       if (r.ok) { const t = pickTarget(w, f, w.armies.get(r.army)); if (t != null) marchArmy(w, r.army, t); else disbandArmy(w, r.army); }
     }
   }

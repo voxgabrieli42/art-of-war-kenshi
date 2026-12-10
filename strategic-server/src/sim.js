@@ -2,6 +2,11 @@ import { generateWorld, TIERS } from './world.js';
 import { factionName, leaderName, compass } from './names.js';
 import { stepArmies, aiArmies, seasonOf, armiesOf } from './armies.js';
 import { initHierarchy, stepHierarchy, rulerOf as rulerOfFaction, refreshLeader, getMods, succeedRuler, onSiteCaptured, recruitMembers, distributeMembers, pickRebelGovernor, hasRebelGovernor, titleOf } from './hierarchy.js';
+import { stepEmpires, available, spend, note } from './empire.js';
+import { stepColonies, militia, onColonyTaken } from './colonies.js';
+import { stepIntrigue, heldBack } from './intrigue.js';
+import { stepCommanders } from './units.js';
+import { stepCaravans } from './trade.js';
 export { raiseArmy, marchArmy, retreatArmy, disbandArmy, seasonOf, armiesOf, maxArmies } from './armies.js';
 export { issueOrder, courtOf, commitCrime, rulerOf, JOBS, OFFENCES, PUNISHMENTS, RANK_LEVEL } from './hierarchy.js';
 
@@ -20,7 +25,7 @@ const CATEGORY = {
   captured: 'conquest', razed: 'conquest',
   founded: 'growth', colony: 'growth', settlement: 'growth', player_faction: 'growth', growth: 'growth',
   secession: 'upheaval', collapse: 'upheaval', crisis: 'upheaval', extinct: 'upheaval', dissolved: 'upheaval',
-  disaster: 'disaster',
+  disaster: 'disaster', season_end: 'upheaval',
   trade: 'trade', route_cut: 'trade', raid: 'trade',
   bounty_placed: 'bounty', bounty_claimed: 'bounty', bounty_expired: 'bounty',
   spy: 'intrigue', spy_caught: 'intrigue',
@@ -28,6 +33,8 @@ const CATEGORY = {
   tribute: 'diplomacy', vassal: 'diplomacy',
   army_raised: 'war', army_arrived: 'war', army_battle: 'war', army_routed: 'war',
   law_decree: 'law', trial: 'law', rumour: 'law', expelled: 'law',
+  empire: 'court', empire_fell: 'upheaval', dynasty: 'upheaval', office: 'court', scandal: 'court', abduction: 'court', plot_found: 'court', command: 'war', defection: 'war',
+  edict: 'edict', edict_abroad: 'diplomacy', envoy: 'diplomacy', gift: 'diplomacy', enlisted: 'growth', agro_colony: 'growth', // an edict is known abroad only when a messenger takes it there
   promotion: 'court', demotion: 'court', fired: 'court', succession: 'court', refusal: 'court', court: 'court',
 };
 
@@ -83,7 +90,7 @@ function ownDist(w, f) {
 
 const troopsOf = (w, f) => sitesOf(w, f).reduce((a, s) => a + s.garrison, 0);
 export const popOf = (w, f) => sitesOf(w, f).reduce((a, s) => a + s.pop, 0);
-const powerOf = (w, f) => troopsOf(w, f) * (0.5 + f.cohesion / 200);
+export const powerOf = (w, f) => troopsOf(w, f) * (0.5 + f.cohesion / 200);
 export const atWar = (w, a, b) => w.wars.has(key(a, b));
 export const allied = (w, a, b) => w.alliances.has(key(a, b));
 const warsOf = (w, f) => [...w.wars.values()].filter((x) => x.a === f.id || x.b === f.id);
@@ -114,6 +121,20 @@ export function addPlayerFaction(w, { siteId, name, ruler = null }) {
   if (ruler) refreshLeader(w, f);
   log(w, 'player_faction', `Player faction ${f.name} (${f.leader}) was founded at ${SN(w, siteId)}`, { faction: f.id });
   return f;
+}
+
+// A grown world has no free land half of the time, and a player who founds a nation needs some: the nearest small border
+// place of a big computer-led nation leaves it. Never a capital, a town, or a place where armies stand or are heading.
+export function breakaway(w, x, y) {
+  const busy = new Set([...w.armies.values()].flatMap((a) => [a.site, a.target])); let best = null, bd = Infinity;
+  for (const s of w.sites) {
+    const f = s.owner != null ? w.factions.get(s.owner) : null; if (!f?.ai || s.id === f.capital || s.tier > 2 || busy.has(s.id) || sitesOf(w, f).length < 3) continue;
+    const d = (s.x - x) ** 2 + (s.y - y) ** 2; if (d < bd) { bd = d; best = s; }
+  }
+  if (!best) return null;
+  const f = w.factions.get(best.owner); best.owner = null; best.garrison = 0; reindex(w);
+  log(w, 'secession', `${best.name} broke away from ${f.name} to follow a new leader`, { faction: f.id, site: best.id });
+  return best;
 }
 
 // Scripted stand-ins for human players: same Faction type (kind 'player'), driven by the AI
@@ -162,10 +183,16 @@ function spawnSquad(w, size) {
 }
 
 // ───────────── Diplomacy primitives ─────────────
+// A nation founded by a real person cannot be attacked for its first days (an hour of play at SPEED=0.1).
+export const NEWCOMER_DAYS = 360;
+export const newcomer = (w, f) => (f?.protectedUntil ?? 0) > w.tick;
 const REASON = { conquest: 'to seize its lands', revenge: 'to avenge old wrongs', liberation: 'to throw off its yoke', oath: 'honouring an oath to their lord', defence: 'in defence of an ally' };
 export function declareWar(w, a, b, { civil = false, reason = 'conquest' } = {}) {
   if (a === b || atWar(w, a, b)) return false;
   if (bound(w, a, b) && reason !== 'liberation') return false; // a vassal and its lord only fight in a war of liberation
+  if (newcomer(w, w.factions.get(b))) return false;
+  if (!civil && reason !== 'liberation' && heldBack(w, a, b)) return false; // the one who would sign it serves the other side
+  if (newcomer(w, w.factions.get(a))) w.factions.get(a).protectedUntil = w.tick; // attacking someone gives up your own protection
   w.alliances.delete(key(a, b));
   w.wars.set(key(a, b), { a, b, start: w.tick, exh: { [a]: 0, [b]: 0 }, score: { [a]: 0, [b]: 0 }, civil, reason });
   const fa = w.factions.get(a), fb = w.factions.get(b);
@@ -204,6 +231,12 @@ export function makePeace(w, a, b, truce = 40) {
   }
 }
 
+export function makeVassal(w, lord, id, days) {
+  const L = w.factions.get(lord), V = w.factions.get(id); if (!L || !V || lord === id || atWar(w, lord, id) || w.vassals.has(id) || w.vassals.has(lord) || [...w.vassals.values()].some((v) => v.lord === id)) return false;
+  w.alliances.delete(key(lord, id)); w.vassals.set(id, { lord, since: w.tick, until: w.tick + days });
+  log(w, 'vassal', `${V.name} entered the service of ${L.name} for ${days} days`, { a: lord, b: id }); return true;
+}
+
 export function releaseVassal(w, lordId, vassalId) {
   const v = w.vassals.get(vassalId);
   if (!v || v.lord !== lordId) return false;
@@ -223,7 +256,7 @@ function stepVassals(w) {
   }
 }
 
-function formAlliance(w, a, b) {
+export function formAlliance(w, a, b) {
   if (allied(w, a, b) || atWar(w, a, b)) return;
   w.alliances.add(key(a, b));
   log(w, 'alliance', `${w.factions.get(a).name} allied with ${w.factions.get(b).name}`, { a, b });
@@ -260,7 +293,7 @@ function stepSquads(w) {
 }
 
 // ───────────── Economy, growth, automatic building ─────────────
-function capOf(s) { return 30 + 220 * s.fertility + s.buildings.farm * 25 + s.buildings.housing * 20; }
+function capOf(s) { return 30 + 220 * s.fertility + s.buildings.farm * 25 + s.buildings.housing * 20 + 20 * (s.expanded || 0); }
 
 function chooseBuilding(w, s, f, threatened) {
   const b = s.buildings;
@@ -296,7 +329,7 @@ function stepEconomy(w) {
       income += (s.pop * 0.012 + s.ore * s.buildings.mine * 1.3 + s.buildings.market * s.pop * 0.009) * arch.income * getMods(f).income;
       upkeep += s.garrison * 0.03;
     }
-    f.treasury += income - upkeep;
+    f.treasury += income - upkeep; note(f, 'taxes', income); if (f.empire) f.empire.revenue += (income - f.empire.revenue) * (f.empire.revenue ? 0.05 : 1); note(f, 'garrisons', -upkeep);
     if (f.treasury < 0) { for (const s of own) s.garrison *= 0.97; f.cohesion -= 0.8; }
     f.peakSites = Math.max(f.peakSites, own.length);
     w.stats.peakEver = Math.max(w.stats.peakEver || 0, own.length);
@@ -304,11 +337,11 @@ function stepEconomy(w) {
     if (w.tick % 3 === 0) {
       for (const s of own) {
         const used = Object.values(s.buildings).reduce((a, b) => a + b, 0);
-        if (used >= TIERS[s.tier].slots) continue;
+        if (used >= TIERS[s.tier].slots + (s.expanded || 0)) continue;
         const threatened = s.neighbors.some((n) => { const o = w.sites[n].owner; return o != null && o !== f.id && atWar(w, f.id, o); });
         const pick = chooseBuilding(w, s, f, threatened);
         const cost = Math.round(BUILD[pick].cost * (1 - getMods(f).buildDiscount));
-        if (f.treasury >= cost + 20) { f.treasury -= cost; s.buildings[pick]++; }
+        if (available(f, 'cities') >= cost + 20) { spend(f, 'cities', cost); s.buildings[pick]++; }
       }
     }
     // tier-up announcements for big settlements
@@ -340,12 +373,12 @@ function stepCombat(w) {
       const war = w.wars.get(key(fa.id, fb.id));
       const send = a.garrison * 0.35 * supply(fa, a) * (0.7 + fa.cohesion / 300) * (1 + 0.025 * Math.min(fa.momentum, 16));
       if (send < 0.5) continue;
-      const militia = b.pop * 0.02;
-      const def = (b.garrison + militia) * b.defense * (1 + 0.35 * b.buildings.wall + 0.6 * b.buildings.fort) * getMods(fb).defense * supply(fb, b);
+      const people = b.pop * 0.02 + militia(b);
+      const def = (b.garrison + people) * b.defense * (1 + 0.35 * b.buildings.wall + 0.6 * b.buildings.fort) * getMods(fb).defense * supply(fb, b);
       const rnd = w.rng.range(0.8, 1.2);
       const dmgToDef = ((send * 0.3 * rnd) / (b.defense * (1 + 0.6 * b.buildings.fort))) * (shielded(fb) ? 0.35 : 1);
       const dmgToAtk = def * 0.12 * w.rng.range(0.8, 1.2);
-      b.garrison = Math.max(0, b.garrison - dmgToDef);
+      b.garrison = Math.max(0, b.garrison - shareLoss(b, dmgToDef));
       if (b.garrison === 0) b.pop = Math.max(1, b.pop - dmgToDef * 0.1);
       a.garrison = Math.max(0, a.garrison - dmgToAtk);
       war.exh[fa.id] += dmgToAtk * 0.02;
@@ -359,9 +392,15 @@ function stepCombat(w) {
   }
 }
 
+export function shareLoss(s, n) { // the soldiers of a colony take their part of the losses
+  const m = militia(s); if (m <= 0) return n; const part = n * m / (m + s.garrison + 0.01), c = s.colony;
+  if (c.kind === 'military') c.men = Math.max(0, c.men - part); else c.quartered = Math.max(0, c.quartered - part);
+  return n - part;
+}
+
 export function capture(w, a, b, fa, fb, send) {
   const wasCap = fb.capital === b.id;
-  b.owner = fa.id;
+  b.owner = fa.id; b.conquered = w.tick; onColonyTaken(b);
   const move = Math.min(a.garrison * 0.5, send * 0.6);
   a.garrison -= move; b.garrison = move;
   b.pop *= 0.85;
@@ -376,7 +415,7 @@ export function capture(w, a, b, fa, fb, send) {
   onSiteCaptured(w, fb, b);
   { const war = w.wars.get(key(fa.id, fb.id)); if (war?.score) war.score[fa.id] += wasCap ? 4 : 2; }
   if (!wasCap && w.rng.chance(fa.archetype === 'warmonger' ? 0.2 : 0.05)) {
-    b.owner = null; b.pop *= 0.3; b.garrison = 0; for (const k of Object.keys(b.buildings)) b.buildings[k] = 0;
+    b.owner = null; b.pop *= 0.3; b.garrison = 0; delete b.colony; delete b.expanded; delete b.conquered; for (const k of Object.keys(b.buildings)) b.buildings[k] = 0;
     log(w, 'razed', `${fa.name} razed ${SN(w, b.id)} to the ground`, { a: fa.id, site: b.id });
     return;
   }
@@ -412,7 +451,7 @@ function stepAI(w) {
     // War declaration
     if (warsOf(w, f).length < arch.maxWars && w.tick > 40) {
       for (const g of w.rng.shuffle(nb)) {
-        if (atWar(w, f.id, g.id) || allied(w, f.id, g.id) || bound(w, f.id, g.id) || (w.truces.get(key(f.id, g.id)) ?? 0) > w.tick) continue;
+        if (atWar(w, f.id, g.id) || allied(w, f.id, g.id) || bound(w, f.id, g.id) || (w.truces.get(key(f.id, g.id)) ?? 0) > w.tick || newcomer(w, g)) continue;
         const ratio = myPower / (estPower(w, f, g) + 1);
         const incentive = arch.aggr * (ratio - 0.9) + (g.cohesion < 40 ? 0.4 : 0) + (g.kind === 'player' ? -0.2 : 0) + (shielded(g) ? -0.4 : 0) + 0.3 * (f.grudge[g.id] || 0);
         if (incentive > 0.3 && w.rng.chance(0.12 * arch.aggr * w.activity)) {
@@ -498,14 +537,15 @@ function stepCohesion(w) {
   }
 }
 
-function secede(w, f) {
+// A conspiracy brings its own leader, its share of the land, and war; a player who leads one rules what they take.
+export function secede(w, f, { rebel: chief = null, share: part = null, war = false, player = false } = {}) {
   const own = sitesOf(w, f);
   const dist = f._dist || new Map();
   const cands = own.filter((s) => s.id !== f.capital).sort((a, b) => (dist.get(b.id) ?? 9) - (dist.get(a.id) ?? 9));
-  if (!cands.length) return;
-  const rebel = pickRebelGovernor(w, f);
+  if (!cands.length) return null;
+  const rebel = chief ?? pickRebelGovernor(w, f);
   const seed = rebel ? w.sites[rebel.site] : w.rng.pick(cands.slice(0, 3));
-  const limit = Math.max(1, Math.floor(own.length * w.rng.range(0.25, 0.45)));
+  const limit = Math.max(1, Math.floor(own.length * (part ?? w.rng.range(0.25, 0.45))));
   const region = [seed.id];
   const seen = new Set(region);
   for (let i = 0; i < region.length && region.length < limit; i++) {
@@ -516,7 +556,7 @@ function secede(w, f) {
   }
   const share = region.length / own.length;
   const cap = region.reduce((m, id) => (w.sites[id].pop > w.sites[m].pop ? id : m), region[0]);
-  const g = createFaction(w, { siteId: cap, parent: f.id, treasury: Math.max(0, f.treasury * share), cohesion: 65, origin: 'secession', parentName: f.name, initMembers: false, ...(rebel ? { leader: rebel.name } : {}) });
+  const g = createFaction(w, { siteId: cap, parent: f.id, treasury: Math.max(0, f.treasury * share), cohesion: 65, origin: 'secession', parentName: f.name, initMembers: false, ...(rebel ? { leader: rebel.name } : {}), ...(player ? { kind: 'player', archetype: 'builder' } : {}) });
   f.treasury -= Math.max(0, f.treasury * share);
   for (const id of region) w.sites[id].owner = g.id;
   f.cohesion = Math.min(100, f.cohesion + 18);
@@ -524,11 +564,12 @@ function secede(w, f) {
   const regionSet = new Set(region), restSet = new Set(own.filter((x) => !regionSet.has(x.id)).map((x) => x.id));
   const parts = [{ faction: f, sites: restSet }, { faction: g, sites: regionSet }];
   distributeMembers(w, f, parts, { rebel, rebelPart: parts[1] });
-  log(w, 'secession', `${g.name} broke away from ${f.name}, taking ${region.length} place${region.length > 1 ? 's' : ''} led by ${g.leader}${rebel ? ' — the governor raised the banner of revolt' : ''}`, { a: g.id, b: f.id });
+  log(w, 'secession', `${g.name} broke away from ${f.name}, taking ${region.length} place${region.length > 1 ? 's' : ''} led by ${g.leader}${chief ? ' — a conspiracy had prepared it in secret' : rebel ? ' — the governor raised the banner of revolt' : ''}`, { a: g.id, b: f.id });
   const roll = w.rng.next();
-  if (roll < 0.45) declareWar(w, g.id, f.id, { civil: true });
+  if (war || roll < 0.45) declareWar(w, g.id, f.id, { civil: true });
   else if (roll < 0.65) formAlliance(w, g.id, f.id);
   else w.truces.set(key(g.id, f.id), w.tick + 30);
+  return g;
 }
 
 function collapse(w, f) {
@@ -627,7 +668,7 @@ function stepDisasters(w) {
 
 
 // ═════════════ Features: trade routes, bounties, espionage, offline protection ═════════════
-const shielded = (f) => f.kind === 'player' && !f.online;
+export const shielded = (f) => f.kind === 'player' && !f.online;
 
 // ── Presence and offline protection ──
 export function setPlayerOnline(w, factionId, online) {
@@ -837,10 +878,15 @@ export function step(w) {
   stepPresence(w);
   stepHierarchy(w);
   stepEconomy(w);
+  stepEmpires(w);
+  stepColonies(w);
+  stepIntrigue(w);
   stepTrade(w);
+  stepCaravans(w);
   stepVassals(w);
   stepIntel(w);
   stepAI(w);
+  stepCommanders(w);
   stepArmies(w);
   stepBounties(w);
   stepCombat(w);
@@ -873,8 +919,8 @@ function record(w) { w.history.push(summarize(w)); }
 export function snapshot(w) {
   return {
     tick: w.tick,
-    sites: w.sites.map((s) => ({ id: s.id, name: s.name, x: s.x, y: s.y, owner: s.owner, tier: s.tier, pop: Math.round(s.pop), garrison: Math.round(s.garrison), terrain: s.terrain, neighbors: s.neighbors })),
-    factions: [...w.factions.values()].map((f) => ({ id: f.id, name: f.name, leader: f.leader, bot: !!f.bot, born: f.born, kind: f.kind, archetype: f.archetype, parent: f.parent, sites: sitesOf(w, f).length, rank: rankOf(sitesOf(w, f).length), cohesion: Math.round(f.cohesion), treasury: Math.round(f.treasury), troops: Math.round(troopsOf(w, f)), pop: Math.round(popOf(w, f)), title: titleOf(f, sitesOf(w, f).length), members: f.members.length, jailed: f.members.filter((m) => m.jail).length, justice: Math.round(f.justice), tech: f.tech, online: f.online, intel: Math.round(100 * Object.values(f.spies).reduce((a, v) => a + v, 0) / Math.max(1, Object.keys(f.spies).length)) })),
+    sites: w.sites.map((s) => ({ id: s.id, name: s.name, x: s.x, y: s.y, owner: s.owner, tier: s.tier, pop: Math.round(s.pop), garrison: Math.round(s.garrison), colony: s.colony?.kind ?? null, terrain: s.terrain, neighbors: s.neighbors })),
+    factions: [...w.factions.values()].map((f) => ({ id: f.id, name: f.name, leader: f.leader, bot: !!f.bot, born: f.born, kind: f.kind, archetype: f.archetype, parent: f.parent, sites: sitesOf(w, f).length, rank: rankOf(sitesOf(w, f).length), cohesion: Math.round(f.cohesion), treasury: Math.round(f.treasury), troops: Math.round(troopsOf(w, f)), pop: Math.round(popOf(w, f)), title: titleOf(f, sitesOf(w, f).length), members: f.members.length, jailed: f.members.filter((m) => m.jail).length, justice: Math.round(f.justice), tech: f.tech, dynasty: f.empire?.dynasty ?? null, online: f.online, intel: Math.round(100 * Object.values(f.spies).reduce((a, v) => a + v, 0) / Math.max(1, Object.keys(f.spies).length)) })),
     wars: [...w.wars.values()].map((x) => ({ a: x.a, b: x.b, start: x.start, civil: x.civil, reason: x.reason, score: x.score })),
     alliances: [...w.alliances].map((k) => k.split('-').map(Number)),
     squads: [...w.squads.values()].map((q) => ({ id: q.id, site: q.site, size: q.size })),

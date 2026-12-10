@@ -1,31 +1,31 @@
 #!/usr/bin/env bash
 # End-to-end test of the whole chain: swarm bots -> patched Kenshi game server -> bridge -> strategic server.
-# Uses its own ports (strategic 4043/4044, game server UDP $GAME_PORT, default 4061) and data folders; touches nothing that is running.
+# Uses its own ports (strategic 4062/4063, game server UDP $GAME_PORT, default 4061) and data folders; touches nothing that is running.
 # Includes a resilience scenario: the strategic server is killed and restarted while players are connected.
 set -u
 cd "$(dirname "$0")/.."; L=$PWD; S="$L/../strategic-server"; E="$L/run/e2e"; D="$S/out/e2e-data"
 GAME=bin/kenshimp-server-aow; [ -x "$GAME" ] || { echo "build it first: make V=aow AOW=1 bin/kenshimp-server-aow bin/kenshimp-swarm"; exit 2; }
 GP=${GAME_PORT:-4061}
-for port in 4043 4044 $GP; do ss -ltnu 2>/dev/null | grep -q ":$port " && { echo "port $port is already in use: stop whatever holds it first"; exit 2; }; done
+for port in 4062 4063 $GP; do ss -ltnu 2>/dev/null | grep -q ":$port " && { echo "port $port is already in use: stop whatever holds it first"; exit 2; }; done
 rm -rf "$E" "$D"; mkdir -p "$E"; PIDS=()
 cleanup() { for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done; wait 2>/dev/null; }; trap cleanup EXIT
 pass=0; fail=0; ok() { echo "  PASS  $1"; pass=$((pass+1)); }; no() { echo "  FAIL  $1"; fail=$((fail+1)); }
 check() { if eval "$2"; then ok "$1"; else no "$1"; fi; }
 # exec makes the subshell BECOME node, so $! is the real process and kill/cleanup reach it (a plain subshell would be killed and node orphaned)
-strategic() { ( cd "$S"; PORT=4043 BRIDGE_PORT=4044 DATA_DIR="$D" BOTS=0 SPEED=8 AUTOSAVE_MS=2000 exec node src/server.js >> "$E/strategic.log" 2>&1 ) & STRAT=$!; PIDS+=($STRAT); }
-api() { curl -s -m 5 "http://127.0.0.1:4043$1"; }
+strategic() { ( cd "$S"; PORT=4062 BRIDGE_PORT=4063 MAP_API=0 DATA_DIR="$D" BOTS=0 SPEED=8 AUTOSAVE_MS=2000 exec node src/server.js >> "$E/strategic.log" 2>&1 ) & STRAT=$!; PIDS+=($STRAT); }
+api() { curl -s -m 5 "http://127.0.0.1:4062$1"; }
 
 FRESH=1 strategic; sleep 2.5
 [ -f "$D/bridge.key" ] || { echo "strategic server did not start"; cat "$E/strategic.log"; exit 1; }
 cat > "$E/server.json" <<J
 { "serverName": "e2e", "port": $GP, "maxPlayers": 16, "masterServerEnabled": false, "savePath": "$E/world.kmpsave" }
 J
-( cd "$E"; AOW_BRIDGE_KEYFILE="$D/bridge.key" AOW_BRIDGE_PORT=4044 AOW_GAME_ID=e2e-game exec "$L/$GAME" server.json > game.log 2>&1 < /dev/null ) & PIDS+=($!); GAMEPID=$!
+( cd "$E"; AOW_BRIDGE_KEYFILE="$D/bridge.key" AOW_BRIDGE_PORT=4063 AOW_GAME_ID=e2e-game exec "$L/$GAME" server.json > game.log 2>&1 < /dev/null ) & PIDS+=($!); GAMEPID=$!
 sleep 2
 cat > "$E/roster.json" <<'J'
 { "factions": [
  { "id": 1, "name": "Party", "members": [
-   { "name": "Ada Wren",   "entities": 2, "say": ["/aow found The Wren Concord", "/aow status", "/aow law theft banish"] },
+   { "name": "Ada Wren",   "entities": 2, "say": ["!aow found The Wren Concord", "!aow status", "!aow law theft banish"] },
    { "name": "Bo Harker",  "entities": 2, "say": ["/aow join 1", "/aow law theft none", "/aow status"] },
    { "name": "Cy Marlow",  "entities": 1, "say": ["/aow found", "/aow dance", "/aow help", "/aow status"] } ] } ] }
 J
@@ -34,7 +34,7 @@ echo "== running 3 bots for 30 s; the strategic server is killed at 9 s and rest
 SW=$!; PIDS+=($SW)
 sleep 7; echo "-- mid-run state (before the outage):"; api /api/accounts > "$E/accounts1.json"
 sleep 2; kill -TERM "$STRAT" 2>/dev/null; wait "$STRAT" 2>/dev/null; echo "-- strategic server killed"; sleep 4
-strat_down=0; ss -ltn 2>/dev/null | grep -q ":4044 " || strat_down=1
+strat_down=0; ss -ltn 2>/dev/null | grep -q ":4063 " || strat_down=1
 alive_during=0; kill -0 "$GAMEPID" 2>/dev/null && alive_during=1
 strategic; echo "-- strategic server restarted"
 sleep 11; echo "-- after the reconnect:"; api /api/accounts > "$E/accounts2.json"; api /api/bridge > "$E/bridge2.json"
@@ -54,9 +54,9 @@ sys() { grep -F "\"bot\":\"$1\"" "$E/swarm.jsonl" | grep '"action":"system"'; }
 check "Ada was told she rules her new nation"            "sys 'Ada Wren' | grep -q 'You are ruler of The Wren Concord'"
 check "Bo's law change was refused (only a ruler writes law)" "sys 'Bo Harker' | grep -q 'Refused: only the ruler writes law'"
 check "Ada's law change went through"                    "sys 'Ada Wren' | grep -c 'Done\\.' | grep -qx 1"
-check "Cy got usage help and an unknown-command reply"  "sys 'Cy Marlow' | grep -q 'Usage: /aow found' && sys 'Cy Marlow' | grep -q 'Unknown command' && sys 'Cy Marlow' | grep -q 'Art Of War commands'"
+check "Cy got usage help and an unknown-command reply"  "sys 'Cy Marlow' | grep -q 'Usage: !aow found' && sys 'Cy Marlow' | grep -q 'Unknown command' && sys 'Cy Marlow' | grep -q 'Art Of War commands'"
 check "players were told which territory they entered"   "grep -q 'You enter ' $E/swarm.jsonl"
-check "/aow commands were not broadcast as public chat"  "! grep -q '\\[Chat\\] .*: /aow' $E/game.log"
+check "!aow and /aow commands were not broadcast as public chat"  "! grep -q '\\[Chat\\] .*: [!/]aow' $E/game.log"
 check "the outage was real: the strategic server was gone, its port free" "[ $strat_down = 1 ]"
 check "the game server survived the strategic outage"    "[ $alive_during = 1 ] && [ $alive_end = 1 ]"
 check "the bridge noticed the loss and reconnected"      "grep -q 'AOW bridge: connection lost' $E/game.log && [ \$(grep -c 'AOW bridge: connected' $E/game.log) -ge 2 ]"

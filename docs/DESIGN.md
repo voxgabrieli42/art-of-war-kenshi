@@ -101,7 +101,7 @@ Common modules in the KenshiMP line: Common, Core, Injector, Server, MasterServe
 1. Strategic server skeleton + world model + tick loop + API.
 2. Web map and diplomacy UI.
 3. Bot swarm simulating 100 players.
-4. Game bridge prototype (8-16 players).
+4. Game bridge prototype (8-16 players). In progress: 15 bots and a stand-in player work (`BRIDGE.md`, "More than two players"); a real client with others in view is the next test.
 5. Law, bounties, trade routes, offline-player system.
 6. Scale to target tier.
 
@@ -190,6 +190,8 @@ All in `strategic-server/src/sim.js`; players and AI use the same functions (`es
 - **Offline protection:** a player faction that is asleep takes 35% damage, its capital cannot be
   captured, it can lose at most 2 places per absence, and the AI is less eager to attack it. Bot players
   go to bed and return on their own; humans call `setPlayerOnline`.
+- **Newcomer protection:** a nation founded by a real player cannot be attacked for 360 days unless it attacks first. Added after the first
+  real Kenshi session (2026-12-08), where a player's nation was wiped out 39 days (about 7 minutes) after it was founded, with the player online.
 - **Activity scaling:** NPC war-declaration frequency is multiplied by `clamp(1.3 - 0.04 x onlinePlayers,
   0.6, 1.3)`: a quiet server gets busier NPCs, a crowded one calmer NPCs. Tunable constants, not
   validated against real play.
@@ -287,7 +289,7 @@ All in `strategic-server/src/sim.js`; players and AI use the same functions (`es
 - **`aow_game_bridge.hpp`:** a threaded client so the 20 Hz game loop never blocks on the network (60,000 queued calls cost
   under half a second with nothing listening; the queue is bounded; `stop()` returns promptly). It reconnects with backoff,
   resumes from the last `seq` and `epoch`, and re-announces online players.
-- **`/aow` chat commands** (`aow_chat.hpp`): ordinary game chat becomes the control surface: found a nation, join, set laws, run a
+- **`!aow` chat commands** (the game client swallows `/aow`) (`aow_chat.hpp`): ordinary game chat becomes the control surface: found a nation, join, set laws, run a
   court, raise and march armies, ask your status. Replies and territory notices come back as private system messages;
   commands are never broadcast to other players.
 - **Verified end to end** (`loadtest/tools/e2e-bridge.sh`, 21 checks): bots drive the patched game server, which talks to a real
@@ -301,6 +303,34 @@ All in `strategic-server/src/sim.js`; players and AI use the same functions (`es
 - **Known limits:** player ids derive from display names (anyone can claim a name until real account ids exist); nations are sent
   as faction ids with no mapping to real Kenshi factions yet; jail only notifies; garrison NPCs are not spawned; nothing here has
   run inside a real Kenshi client.
+
+### 10.8 Governments of the great empires (implemented: `empire.js`, `intrigue.js`, `colonies.js`, `units.js`, `realm.js`)
+A nation with 8 places becomes an empire by itself; a ruler may proclaim one with 4. It ends when only 2 places are left. Players use the **Command** and **Government**
+tabs in the game (`BATTLEMAP.md`); computer-led empires govern themselves by the same rules.
+
+- **Imperial house:** emperor, empress, heir apparent, princes, kinsmen and eunuchs. They are born, age (60 days are a year) and die. The heir replaces the emperor; the counsellor-in-chief rules while the heir is a child.
+- **Offices:** counsellor-in-chief, Palace Secretariat (drafts edicts), Chancellery (reviews them and may send harsh ones back), Imperial Secretariat (carries them out), Censorate (finds bribes and plots), the chamberlains of the Treasury, the Palace Guard, Justice and Dependencies, the High Field Commander and the General of Cavalry. An empty or bought office works badly. Governors and their provinces (10.4) are the local administration, and the laws and courts of 10.4 still hold.
+- **Officials** are recruited by recommendation, examination or patronage, hold a grade and are paid by it. Badly paid ones are easy to bribe.
+- **Money:** spare income goes to three funds: war, cities and politics. They pay for campaigns and supplies, for enlarging places, and for movements (loyalists, reformers, war party). Money that lies idle is embezzled, less so under a good Censorate.
+- **Edicts** travel outwards from the capital, so far places hear them later. They reach another nation only if a messenger takes them there, and messengers can be caught.
+- **Princes and dukes** hold estates with their own troops. The emperor can call those up, set a warden over an estate, or take it back. Princes can hold office or go abroad as envoys.
+- **Intrigue:** foreign officials can be bribed, threatened, abducted, ransomed, or sent home as puppets. A person under control gives away secrets and money, and may hold back or bring over an army. Players cannot be controlled this way.
+- **Secret rebellions:** a plot gathers support, sometimes with foreign gold, until the Censorate finds it or it rises and splits the realm. A plot has a hard-to-guess number that its members pass on.
+- **Bandits and tribes** can be enlisted by force, with gold, or through good will earned with gifts.
+- **Colonies,** at most one for every four places. *Military:* troops get land that was conquered within the last 720 days, are supplied by convoy until they feed themselves, and then send grain and cats home. *Farming:* peasants inland, with livestock of the state; soldiers can be quartered there. The state takes 60% of each harvest. Each colony has a tax governor and a tax magistrate under the Chamberlain of the National Treasury. Families grow and build houses.
+- **Units:** names follow the number of troops. The request also named "troop" and "company", but gave no sizes for them, so they are not used; any unit can be renamed. Members can serve in a unit without leading it (`serve_unit`); it is their post and adds no troops.
+
+| Unit | Troops | Led by |
+|---|---|---|
+| Brigade | 150 or more | General, vice-general |
+| Regiment | 100-149 | General, assistant general |
+| Battalion | 35-99 | Major |
+| Platoon | 15-34 | Sergeant |
+| Squad | 6-14 | Squad leader |
+| Section | 2-5 | Head of section; can be special forces |
+
+- **High commanders** go from army to army by the emperor's order and make it stronger or faster. Emperors and great warlords can lead in person; an army the emperor raises in the capital takes the elite capital army along.
+- **Limits:** all of this happens in the strategic server. Colonists, garrisons and soldiers are numbers there, not characters in Kenshi's world.
 
 ## 11. Findings from reading KenshiMP.Server (R2; NerChyS_Kenshi_mp, MIT)
 Read-only review of source; nothing built or run. Line refs are to `KenshiMP.Server/server.cpp`.

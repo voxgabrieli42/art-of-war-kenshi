@@ -1,4 +1,4 @@
-// aow_chat.hpp: turns in-game chat such as "/aow law theft jail" into bridge requests, and bridge answers into
+// aow_chat.hpp: turns in-game chat such as "!aow law theft jail" into bridge requests, and bridge answers into
 // short text a player can read in the chat window. Pure functions, no I/O, so they are easy to test.
 #pragma once
 #include "aow_bridge.hpp"
@@ -7,18 +7,18 @@
 namespace aow {
 
 struct ChatCommand {
-  bool isCommand = false;   // the text started with /aow
+  bool isCommand = false;   // the text started with !aow or /aow
   json request;             // a bridge request to send (null if the answer is immediate)
   std::string reply;        // text to show the player right away (help, usage errors); lines separated by '\n'
 };
 
 inline const char* helpText() {
   return "Art Of War commands:\n"
-         "/aow status | found <name> | join <factionId> | leave\n"
-         "/aow law <offence> <none|fine|jail|banish>\n"
-         "/aow job <memberId> <job> | fire <id> | jail <id> [days] | expel <id>\n"
-         "/aow promote <id> <rank> [siteId] | demote <id> <rank>\n"
-         "/aow build <siteId> <building> | raise <siteId> [troops] | march <armyId> <siteId> | retreat <armyId> | disband <armyId>";
+         "!aow status | found <name> | join <factionId> | leave\n"
+         "!aow law <offence> <none|fine|jail|banish>\n"
+         "!aow job <memberId> <job> | fire <id> | jail <id> [days] | expel <id>\n"
+         "!aow promote <id> <rank> [siteId] | demote <id> <rank>\n"
+         "!aow build <siteId> <building> | raise <siteId> [troops] | march <armyId> <siteId> | retreat <armyId> | disband <armyId>";
 }
 
 namespace detail {
@@ -29,12 +29,13 @@ inline bool toNum(const std::string& s, int& out) { if (s.empty() || s.size() > 
 inline ChatCommand parseChat(const std::string& text, const std::string& uid, double x, double z) {
   ChatCommand r;
   size_t b = text.find_first_not_of(" \t"); if (b == std::string::npos) return r;
-  if (text.compare(b, 4, "/aow") != 0 || (text.size() > b + 4 && text[b + 4] != ' ' && text[b + 4] != '\t')) return r;
+  // The stock KenshiMP client runs every '/' line locally and never sends it, so real players must type "!aow".
+  if ((text.compare(b, 4, "!aow") != 0 && text.compare(b, 4, "/aow") != 0) || (text.size() > b + 4 && text[b + 4] != ' ' && text[b + 4] != '\t')) return r;
   r.isCommand = true;
   auto w = detail::words(text.substr(b + 4));
   if (w.empty() || w[0] == "help") { r.reply = helpText(); return r; }
   const std::string& cmd = w[0];
-  auto usage = [&](const char* u) { r.reply = std::string("Usage: /aow ") + u; r.request = nullptr; return r; };
+  auto usage = [&](const char* u) { r.reply = std::string("Usage: !aow ") + u; r.request = nullptr; return r; };
   auto order = [&](json o) { r.request = {{"t", "command"}, {"uid", uid}, {"order", std::move(o)}}; return r; };
   int a = 0, c = 0, d = 0;
   if (cmd == "status") { r.request = {{"t", "player_state"}, {"uid", uid}}; return r; }
@@ -55,7 +56,7 @@ inline ChatCommand parseChat(const std::string& text, const std::string& uid, do
   if (cmd == "raise") { if (w.size() < 2 || w.size() > 3 || !detail::toNum(w[1], a)) return usage("raise <siteId> [troops]"); json o = {{"type", "raise_army"}, {"from", a}}; if (w.size() == 3) { if (!detail::toNum(w[2], c)) return usage("raise <siteId> [troops]"); o["amount"] = c; } return order(o); }
   if (cmd == "march") { if (w.size() != 3 || !detail::toNum(w[1], a) || !detail::toNum(w[2], d)) return usage("march <armyId> <siteId>"); return order({{"type", "march_army"}, {"army", a}, {"to", d}}); }
   if (cmd == "retreat" || cmd == "disband") { if (w.size() != 2 || !detail::toNum(w[1], a)) return usage((cmd + " <armyId>").c_str()); return order({{"type", cmd + "_army"}, {"army", a}}); }
-  r.reply = "Unknown command '" + cmd.substr(0, 20) + "'. Try /aow help"; return r;
+  r.reply = "Unknown command '" + cmd.substr(0, 20) + "'. Try !aow help"; return r;
 }
 
 // A short, player-readable line for a bridge answer to one of the requests above.
@@ -65,9 +66,10 @@ inline std::string describeReply(const json& m) {
   if (m.contains("order")) { const json& o = m["order"]; if (o.value("ok", false)) return o.value("refused", false) ? "The order was ignored by the one you gave it to." : "Done."; return "Refused: " + o.value("reason", "no reason given"); }
   if (m.contains("player")) {
     const json& p = m["player"];
-    if (p["faction"].is_null()) return "You belong to no faction. Try /aow found <name> or /aow join <factionId>.";
+    if (p["faction"].is_null()) return "You belong to no faction. Try !aow found <name> or !aow join <factionId>.";
     std::string s = "You are " + p["member"].value("rank", "a member") + " of " + p["faction"].value("name", "?") + " (id " + std::to_string(p["faction"].value("id", 0)) + ", justice " + std::to_string(p["faction"].value("justice", 0)) + ")";
     if (p["member"].contains("jailed") && !p["member"]["jailed"].is_null()) s += ", JAILED for " + p["member"]["jailed"].value("offence", "an offence");
+    if (int d = p["faction"].value("protectedDays", 0); d > 0) s += ". Nobody can declare war on you for " + std::to_string(d) + " more days unless you attack first";
     return s + ".";
   }
   return "OK.";

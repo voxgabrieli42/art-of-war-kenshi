@@ -7,7 +7,9 @@ static int bad = 0;
 int main() {
   auto p = [](const std::string& t) { return parseChat(t, "kmp:Ada", 1000.5, -2000); };
   CHECK(!p("hello there").isCommand); CHECK(!p("").isCommand); CHECK(!p("   ").isCommand); CHECK(!p("/aowx status").isCommand); CHECK(!p("say /aow status").isCommand);
-  CHECK(p("/aow").isCommand && p("/aow").reply.find("Art Of War") != std::string::npos); CHECK(p("  /aow help ").reply.find("/aow law") != std::string::npos);
+  CHECK(p("/aow").isCommand && p("/aow").reply.find("Art Of War") != std::string::npos); CHECK(p("  /aow help ").reply.find("!aow law") != std::string::npos);
+  CHECK(p("!aow status").request == p("/aow status").request && p(" !aow law theft jail").request["order"]["punishment"] == "jail"); CHECK(!p("!aowx status").isCommand); CHECK(!p("aow status").isCommand);
+  CHECK(p("!aow found").reply == "Usage: !aow found <faction name>"); CHECK(p("!aow help").reply.find("/aow") == std::string::npos); // never advertise the form the client swallows
   auto f = p("/aow found The  Wren   Concord"); CHECK(f.request["t"] == "found_faction" && f.request["name"] == "The Wren Concord" && f.request["x"] == 1000.5 && f.request["z"] == -2000 && f.request["uid"] == "kmp:Ada");
   CHECK(p("/aow found").reply.rfind("Usage:", 0) == 0 && p("/aow found").request.is_null());
   CHECK(p("/aow status").request["t"] == "player_state"); CHECK(p("/aow leave").request["t"] == "leave_faction");
@@ -26,6 +28,7 @@ int main() {
   CHECK(describeReply({{"t", "result"}, {"order", {{"ok", true}}}}) == "Done."); CHECK(describeReply({{"t", "result"}, {"order", {{"ok", false}, {"reason", "only the ruler writes law"}}}}) == "Refused: only the ruler writes law");
   CHECK(describeReply({{"t", "result"}, {"player", {{"faction", nullptr}}}}).find("found <name>") != std::string::npos);
   CHECK(describeReply({{"t", "result"}, {"player", {{"faction", {{"id", 3}, {"name", "Crown"}, {"justice", 61}}}, {"member", {{"rank", "ruler"}, {"jailed", nullptr}}}}}}) == "You are ruler of Crown (id 3, justice 61).");
+  CHECK(describeReply({{"t", "result"}, {"player", {{"faction", {{"id", 3}, {"name", "Crown"}, {"justice", 61}, {"protectedDays", 360}}}, {"member", {{"rank", "ruler"}, {"jailed", nullptr}}}}}}).find("for 360 more days") != std::string::npos);
   CHECK(describeTerritory({{"site", {{"name", "Bogsink"}}}, {"owner", nullptr}, {"relation", "unclaimed"}}) == "You enter Bogsink: unclaimed land.");
   CHECK(describeTerritory({{"site", {{"name", "Draul"}}}, {"owner", {{"name", "Redhand's Crew"}}}, {"relation", "enemy"}}).find("enemy territory") != std::string::npos);
   std::cout << (bad ? "CHAT TESTS FAILED\n" : "all chat tests passed\n"); return bad ? 1 : 0;
