@@ -88,7 +88,7 @@ struct File {
 inline std::string slurpAll(const fs::path& p) { std::ifstream f(p, std::ios::binary); if (!f) throw std::runtime_error("cannot read " + p.string()); std::string s((std::istreambuf_iterator<char>(f)), {}); if (f.bad()) throw std::runtime_error("cannot read " + p.string()); return s; }
 
 // ── what things are: names, prices and sizes, from the player's own game data ──
-struct Kind { std::string name; int type = -1, w = 0, h = 0, value = 0, stack = 1, sw = 0, sh = 0, least = 1, work = 0; float more = 1; bool inv = false, any = false, arms = false, armour = false, limited = false; }; // sw, sh: what it holds; more, least: how much higher goods pile up in it
+struct Kind { std::string name, icon; int type = -1, w = 0, h = 0, value = 0, stack = 1, sw = 0, sh = 0, least = 1, work = 0; float more = 1; bool inv = false, any = false, arms = false, armour = false, limited = false; }; // sw, sh: what it holds; more, least: how much higher goods pile up in it
 using Catalogue = std::unordered_map<std::string, Kind>;
 inline bool isGoods(int type) { return type == WEAPON || type == ARMOUR || type == ITEM || type == BAG || type == CROSSBOW || type == 86 || type == 102 || type == 111; } // the last three: limbs, maps and the like
 inline void learn(Catalogue& c, const std::string& bytes) { // later files change what earlier ones say
@@ -99,6 +99,7 @@ inline void learn(Catalogue& c, const std::string& bytes) { // later files chang
     for (const auto& [n, v] : r.floats) if (n == "stackable bonus mult") k.more = v;
     for (const auto& [n, v] : r.bools) { if (n == "has inventory") k.inv = v; else if (n == "store anything") k.any = v; else if (n == "store weapons") k.arms = v; else if (n == "store armour") k.armour = v; }
     if (r.has("limit inventory")) k.limited = true;
+    for (const auto& [n, v] : r.files) if (n == "icon" && !v.empty()) k.icon = v; // a picture in the game's folder, as .\data\items\icons\x.png
     return false;
   });
 }

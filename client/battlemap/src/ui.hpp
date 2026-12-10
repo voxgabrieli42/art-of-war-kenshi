@@ -1,6 +1,7 @@
 // The Battle Map window: what it shows and how it answers the mouse and keyboard. Drawing only; no Windows code.
 // MapUi is the map, the factions and joining. command.hpp adds the armies and the government on top of it.
 #pragma once
+#include <chrono>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -35,10 +36,12 @@ class MapUi {
   Share share = Share::All; // how much the player lets Discord say
   void setLobby(const Lobby& l) { lobby = l; if (chosen >= 0 && !who()) { chosen = -1; step = 0; } }
   void setGame(const Game& g) { if (game.menu && !g.menu) { step = 0; chosen = -1; heroName.clear(); nationName.clear(); } game = g; }
-  bool typing() const { return field == 3 || (tab == PLAY && field != 0); }
+  bool typing() const { return field == 3 || field == 4 || (tab == PLAY && field != 0); } // 4: talking to the caravaneer
+  bool animating() const { return alive_; } // something on screen moves by itself: draw again soon
+  double clockAt = -1; // for preview.cpp: a fixed moment of the animations
   void type(uint32_t cp) { // a letter for the active field, as UTF-8
     if (!typing() || cp < 32 || cp == 127 || (cp >= 128 && cp < 160) || cp > 0x7FF || cp == '<' || cp == '>') return;
-    std::string& s = written(); size_t n = 0; for (char c : s) n += (c & 0xC0) != 0x80; if (n >= (field == 1 ? 24u : field == 2 ? 40u : most)) return;
+    std::string& s = written(); size_t n = 0; for (char c : s) n += (c & 0xC0) != 0x80; if (n >= (field == 1 ? 24u : field == 2 ? 40u : field == 4 ? 160u : most)) return;
     if (cp < 128) s += char(cp); else { s += char(0xC0 | cp >> 6); s += char(0x80 | (cp & 63)); }
   }
   std::string order; // what Action::Play asks the server for, as JSON
@@ -76,7 +79,7 @@ class MapUi {
     if (typing()) {
       std::string& s = written();
       if (k == Key::Back) { while (!s.empty() && (s.back() & 0xC0) == 0x80) s.pop_back(); if (!s.empty()) s.pop_back(); }
-      if (k == Key::Enter) { if (field == 1) return toFactions(-1); return play("found", -1); }
+      if (k == Key::Enter) { if (field == 4) return spoke(); if (field == 1) return toFactions(-1); return play("found", -1); }
       return Action::None;
     }
     if (k == Key::Tab) { for (int i = 0; i < TABS; i++) if (SHOWN[i] == tab) { tab = SHOWN[(i + 1) % TABS]; break; } return Action::None; }
@@ -95,7 +98,7 @@ class MapUi {
 
   void draw(Canvas& c) {
     if (c.w != W || c.h != H) c.resize(W, H);
-    c.clipAll(); hits.clear(); c.fill({0, 0, W, H}, rgb(BG));
+    c.clipAll(); hits.clear(); alive_ = false; c.fill({0, 0, W, H}, rgb(BG));
     header(c); const Rect body{0, u(52), W, H - u(52) - u(26)};
     bounds = {0, 0, W, H}; covered = modal(); if (tab == PLAY) join(c, body); else if (!world) waiting(c, body); else if (tab == FACTIONS) factions(c, body); else if (tab == REALM) government(c, body); else if (tab == TRADE) market(c, body); else battle(c, body);
     footer(c); over_(c); c.clipAll(); c.outline({0, 0, W, H}, 0, rgb(0x35414E), float(std::max(1, u(1))));
@@ -129,7 +132,10 @@ class MapUi {
   virtual bool modal() const { return false; }
 
   bool onMap() const { return (tab == MAP || tab == COMMAND) && world; }
-  std::string& written() { return field == 1 ? heroName : field == 2 ? nationName : entry; }
+  std::string& written() { return field == 1 ? heroName : field == 2 ? nationName : field == 4 ? said : entry; }
+  std::string said; bool alive_ = false; // said: what the player is writing to the caravaneer
+  virtual Action spoke() { return Action::None; }
+  double clock() const { if (clockAt >= 0) return clockAt; static const auto t0 = std::chrono::steady_clock::now(); return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); }
   int u(float v) const { return int(std::lround(v * s)); }
   bool over(Rect r) const { return !covered && r.has(mx, my) && bounds.has(mx, my); }
   std::string places(int n) const { return t.number(n) + (n == 1 ? t(" place", " lugar") : t(" places", " lugares")); }
@@ -266,14 +272,41 @@ class MapUi {
     button(c, {make.x + u(18), make.y + make.h - u(58), make.w - u(36), u(40)}, t("Create", "Crear"), true, [this] { return toFactions(-1); });
     listMax = std::max(0, int(lobby.characters.size()) * ch - listR.h); listScroll = std::clamp(listScroll, 0, listMax); c.clip(listR);
     if (lobby.characters.empty()) c.textMid({listR.x, listR.y + u(60), listR.w, u(30)}, t("You have no characters this season yet.", "Aún no tienes personajes en esta temporada."), u(15), rgb(DIM));
-    for (size_t i = 0; i < lobby.characters.size(); i++) {
+    const Character* lit = nullptr; for (size_t i = 0; i < lobby.characters.size(); i++) {
       const Character& p = lobby.characters[i]; const Rect r{listR.x, listR.y + int(i) * ch - listScroll, listR.w - u(10), ch - u(10)}; if (r.y + r.h < listR.y || r.y > listR.y + listR.h) continue;
       const int top = std::max(r.y, listR.y), id = p.id; c.round(r, float(u(10)), rgb(over(r) ? 0x232E39 : CARD)); c.outline(r, float(u(10)), rgb(over(r) ? GREEN : LINE)); const int tw = u(170);
       c.text(r.x + u(18), r.y + u(12), c.ellipsis(p.name, u(18), r.w - tw - u(30), true), u(18), rgb(TEXT), true);
       const std::string sub = p.faction.empty() ? t("No nation", "Sin nación") : (p.title.empty() ? t.rankName(p.rank) : t.title(p.title)) + " · " + p.faction; c.text(r.x + u(18), r.y + u(42), c.ellipsis(sub, u(13), r.w - tw - u(30)), u(13), rgb(p.faction.empty() ? DIM : GOLD));
+      if (over(r)) lit = &p;
       c.textRight(r.x + r.w - u(18), r.y + u(16), t("Play", "Jugar"), u(16), rgb(GREEN), true); c.textRight(r.x + r.w - u(18), r.y + u(43), p.saved ? t("saved game found", "con partida guardada") : t("starts afresh here", "empieza de nuevo aquí"), u(12), rgb(DIM)); hit({r.x, top, r.w, std::max(0, r.y + r.h - top)}, [this, id] { return toFactions(id); });
     }
     scrollbar(c, listR, listScroll, listMax); c.clipAll();
+    const Rect stage{make.x, make.y + make.h + gap, side, b.y + b.h - make.y - make.h - gap}; const Character* p = lit ? lit : last() ? last() : lobby.characters.empty() ? nullptr : &lobby.characters[0];
+    if (p && stage.h >= u(200)) wanderer(c, stage, *p);
+  }
+  // The character, standing at ease in the desert until the player picks: breathes, shifts its weight, blinks, and the wind moves the scarf.
+  // Kenshi's own model cannot be drawn here (this screen is drawn by the plugin, not by the game), so it is a figure in Kenshi's colours.
+  void wanderer(Canvas& c, Rect r, const Character& p) {
+    alive_ = true; const float T = float(std::fmod(clock(), 3600.0)), k = float(std::min(r.h - u(84), u(250))) / 100.f; c.round(r, float(u(10)), rgb(PANEL)); c.outline(r, float(u(10)), rgb(LINE)); c.clip(r.inset(u(1)));
+    const float gx = float(r.x + r.w / 2), gy = float(r.y + r.h - u(64)), W_ = float(r.w);
+    for (int i = 0; i < 26; i++) c.fill({r.x, r.y + i * (int(gy) - r.y) / 26, r.w, (int(gy) - r.y) / 26 + 1}, mix(rgb(0x1B2129), rgb(0x3A3024), float(i) / 26.f)); // dusk over the desert
+    c.ellipse(float(r.x) + W_ * 0.15f, gy + 2 * k, W_ * 0.55f, 13 * k, rgb(0x2E281F)); c.ellipse(float(r.x) + W_ * 0.9f, gy + 3 * k, W_ * 0.5f, 10 * k, rgb(0x2A241C)); c.fill({r.x, int(gy + 2 * k), r.w, r.y + r.h - int(gy + 2 * k)}, rgb(0x2B251D));
+    for (int i = 0; i < 8; i++) { const float f = std::fmod(T * (0.035f + 0.011f * float(i)) + 0.37f * float(i), 1.f); c.circle(float(r.x) + f * W_, gy - (8 + 11 * float(i)) * k + std::sin(T * 0.8f + float(i)) * 2 * k, std::max(1.f, 0.9f * s), rgb(0xD9C6A0, 0.25f + 0.2f * std::sin(f * 3.14f))); } // dust on the wind
+    const float br = std::sin(T * 2.1f), sw = std::sin(T * 0.55f), hx = gx + sw * 1.4f * k, hy = gy - 45 * k + br * 0.3f * k, sy_ = gy - 75 * k + br * 0.9f * k, head = sy_ - 11 * k, nx = hx + sw * 0.5f * k;
+    const Colour cloth = rgb(0x6F5E45), dark = rgb(0x3D352B), skin = rgb(0xC49872), straw = rgb(0xB59858);
+    c.ellipse(gx, gy, 21 * k, 3.6f * k, rgb(0x000000, 0.4f));
+    c.line(hx - 13 * k, hy + 5 * k, hx + 15 * k, sy_ - 15 * k, 2.4f * k, rgb(0x8F99A3)); c.line(hx + 11 * k, sy_ - 11 * k, hx + 16 * k, sy_ - 17 * k, 3 * k, rgb(0x4A3220)); // a sword on the back
+    for (int d : {-1, 1}) { const float fx = gx + float(d) * 6.5f * k; c.line(hx + float(d) * 4.5f * k, hy, fx, gy - 2 * k, 6.5f * k, dark); c.ellipse(fx + float(d) * 1.2f * k, gy - 1.6f * k, 4.6f * k, 2.2f * k, rgb(0x211C17)); }
+    c.round({int(hx - 11 * k), int(sy_), int(22 * k), int(hy - sy_ + 7 * k)}, 5 * k, cloth); c.fill({int(hx - 11 * k), int(hy + 1 * k), int(22 * k), std::max(1, int(2.4f * k))}, rgb(0x2E2419)); c.fill({int(hx - 1.5f * k), int(hy + 0.6f * k), std::max(1, int(3 * k)), std::max(1, int(3.2f * k))}, rgb(0xC9A65A));
+    const float wind = std::sin(T * 3.1f) * 2.2f * k + std::sin(T * 7.3f) * 0.7f * k; c.triangle(nx - 7 * k, sy_ + 1 * k, nx + 7 * k, sy_ + 1 * k, nx - 13 * k + wind, sy_ + 12 * k, rgb(0x8C2F22)); c.ellipse(nx, sy_ + 1.5f * k, 8 * k, 3 * k, rgb(0x9C3526)); // a scarf
+    for (int d : {-1, 1}) { const float ax = hx + float(d) * 11.5f * k, ay = sy_ + 3 * k, swing = std::sin(T * 0.9f + float(d)) * 0.9f * k, ex = ax + float(d) * 2.5f * k + swing, ey = ay + 15 * k, wx = ax + float(d) * (d < 0 ? 2.f : 0.5f) * k + swing, wy = ey + 13 * k; c.line(ax, ay, ex, ey, 5.2f * k, rgb(0x5F503B)); c.line(ex, ey, wx, wy, 4.4f * k, rgb(0x5F503B)); c.circle(wx, wy + 1.5f * k, 2.4f * k, skin); }
+    c.line(nx, sy_ + 1 * k, nx, head + 4 * k, 4.5f * k, skin); c.circle(nx, head, 7.4f * k, skin);
+    const float look = std::sin(T * 0.23f) > 0.75f ? 1.6f * k : std::sin(T * 0.23f) < -0.8f ? -1.6f * k : 0; const bool shut = std::fmod(T, 4.3f) < 0.13f;
+    for (int d : {-1, 1}) { const float ex = nx + look + float(d) * 2.7f * k, ey = head + 0.8f * k; if (shut) c.line(ex - 1.2f * k, ey, ex + 1.2f * k, ey, std::max(1.f, 0.7f * k), rgb(0x2A1E16)); else c.circle(ex, ey, std::max(1.f, 0.95f * k), rgb(0x1E1610)); }
+    c.ellipse(nx, head - 4.5f * k, 17 * k, 3.1f * k, rgb(0x8E7642)); c.ellipse(nx, head - 5.2f * k, 16.4f * k, 2.6f * k, straw); c.triangle(nx - 8 * k, head - 5 * k, nx + 8 * k, head - 5 * k, nx, head - 14.5f * k, straw); c.line(nx - 7.5f * k, head - 6 * k, nx + 7.5f * k, head - 6 * k, std::max(1.f, 1.1f * k), rgb(0x7A3A26)); // a straw hat
+    c.clipAll(); const int ty = int(gy) + u(14);
+    c.textMid({r.x + u(10), ty, r.w - u(20), u(24)}, c.ellipsis(p.name, u(17), r.w - u(20), true), u(17), rgb(TEXT), true);
+    const std::string sub = p.faction.empty() ? t("No nation", "Sin nación") : (p.title.empty() ? t.rankName(p.rank) : t.title(p.title)) + " · " + p.faction; c.textMid({r.x + u(10), ty + u(24), r.w - u(20), u(20)}, c.ellipsis(sub, u(12), r.w - u(20)), u(12), rgb(p.faction.empty() ? DIM : GOLD));
   }
   void nations(Canvas& c, Rect b) {
     const int side = u(360), gap = u(16), rh = u(56); const Rect alone{b.x + b.w - side, b.y, side, u(132)}, own{alone.x, alone.y + alone.h + gap, side, u(188)}, list{b.x, b.y, b.w - side - gap, b.h};

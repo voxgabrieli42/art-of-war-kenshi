@@ -10,7 +10,7 @@ import { Players, ensureSeason, carryPlayers } from '../src/players.js';
 import { Caravan } from '../src/caravan.js';
 import { botDoor } from '../src/botdoor.js';
 import { drawJourney } from '../src/minimap.js';
-import { COMPANIES, ESCORT, PACKING, RUNS, add, chanceToLose, cleanGood, feeFor, learnGoods, premiumFor, purseOf, stepCaravans, tradeOf, wayTo, whereIs } from '../src/trade.js';
+import { KEEPER, keeperOf, COMPANIES, ESCORT, PACKING, RUNS, add, chanceToLose, cleanGood, feeFor, learnGoods, premiumFor, purseOf, stepCaravans, tradeOf, wayTo, whereIs } from '../src/trade.js';
 
 const KEY = 'ab'.repeat(32), T1 = '1'.repeat(64), T2 = '2'.repeat(64), T3 = '3'.repeat(64), D1 = '100000000000000001', D2 = '100000000000000002', code = (c) => (e) => e.code === c;
 const good = (sid, n, more = {}) => cleanGood({ sid, n, quality: 1, charges: 1, ...more });
@@ -32,7 +32,7 @@ const swords = (n) => [{ key: good(SWORD, 1, { level: 40 }).key, n }];
 // Everything there is, wherever it is. Nothing may appear or vanish except on purpose.
 function total(w) {
   const t = tradeOf(w), out = { cats: t.company, goods: 0 }, bag = (b) => { if (b) { out.cats += b.cats; out.goods += b.goods.reduce((a, g) => a + g.n, 0); } };
-  for (const p of t.purses.values()) { bag(p); bag(p.moving?.take); } for (const d of t.trades.values()) if (d.state === 'open') bag(d.give); for (const s of t.shipments.values()) for (const l of s.legs) bag(l.cargo); return out;
+  for (const p of t.purses.values()) { bag(p); bag(p.moving?.take); } for (const d of t.trades.values()) if (d.state === 'open') bag(d.give); for (const s of t.shipments.values()) for (const l of s.legs) bag(l.cargo); bag(t.keeper); return out;
 }
 
 test('a trade: both sides pay in, one hiver carries it there and back', () => {
@@ -130,4 +130,20 @@ test('the game reaches it through the player port, with a long list and with its
     assert.notEqual((await post('trade', { name: 'Cao', do: { type: 'link' } }, T2)).status, 200); assert.equal((await post('order', { name: 'Cao', x: 'x'.repeat(5000) })).status, 400); const v = await fetch(`${at}trade?name=Cao`, { headers: { authorization: `Bearer ${T1}` } }); assert.equal((await v.json()).you.carriedCats, 5); assert.notEqual((await fetch(`${at}trade?name=Cao`, { headers: { authorization: `Bearer ${T2}` } })).status, 200);
     assert.equal((await (await fetch(`${at}goods?name=Cao`, { headers: { authorization: `Bearer ${T1}` } })).json()).goods.length, 3);
   } finally { srv.close(); srv.closeAllConnections(); }
+});
+
+test('the Red Caravaneer keeps what he wins on the road, sells it, buys from depots and talks', () => {
+  const { ref, act, id, see, purse } = setup(), w = ref.w; learnGoods(w, [{ sid: BREAD, name: 'Bread', value: 50, type: 4 }]); assert.equal(tradeOf(w).goods.get(BREAD).type, 4, 'a kind told later fills in');
+  assert.deepEqual(see('Cao').keeper.goods, []); assert.match(act('Cao', { type: 'talk', text: 'what do you sell?' }).reply, /nothing to sell/);
+  const t = act('Cao', { type: 'offer', to: id.Liu, give: { cats: 100 }, want: { cats: 1 } }).trade, s = tradeOf(w).shipments.get(act('Liu', { type: 'accept', trade: t }).shipment); days(w, PACKING);
+  const before = total(w); s.power = 1e6; for (let i = 0; i < 200 && !keeperOf(w).goods.length; i++) { s.trap = 0; s.gone = 0; s.wait = 0; days(w, 1); }
+  const k = see('Cao').keeper, won = s.incidents.filter((i) => i.spoils); assert.ok(won.length && s.incidents.every((i) => i.won)); assert.equal(k.goods[0].name, 'Bread'); assert.equal(k.goods[0].price, Math.ceil(50 * KEEPER.buy));
+  assert.equal(total(w).goods, before.goods + won.reduce((a, i) => a + i.spoils.n, 0), 'spoils are the only goods that come from nowhere'); assert.equal(total(w).cats, before.cats);
+  assert.match(act('Liu', { type: 'talk', text: '¿qué vendes?' }).reply, /^Este tiene: .*Bread/); assert.match(act('Liu', { type: 'talk', text: 'where is my hiver?' }).reply, new RegExp(s.hiver));
+  const had = purse('Liu').cats, all = total(w), n = k.goods[0].n; assert.equal(act('Liu', { type: 'npc_buy', key: k.goods[0].key, n }).fee, n * k.goods[0].price); assert.equal(purse('Liu').cats, had - n * k.goods[0].price);
+  assert.equal(keeperOf(w).goods.length, 0); assert.ok(purse('Liu').goods.some((g) => g.sid === BREAD && g.n === 100 + n)); assert.deepEqual(total(w), all); assert.throws(() => act('Liu', { type: 'npc_buy', key: k.goods[0].key, n: 1 }), code('no_goods'));
+  const iron = see('Cao').keeper.offers.find((o) => purse('Cao').goods.find((g) => g.key === o.key).sid === IRON); assert.equal(iron.price, Math.floor(180 * KEEPER.sell));
+  const cats = purse('Cao').cats; act('Cao', { type: 'npc_sell', key: iron.key, n: 10 }); assert.equal(purse('Cao').cats, cats + 10 * iron.price); assert.deepEqual(total(w), all); assert.equal(see('Sun').keeper.goods[0].n, 10);
+  assert.throws(() => act('Cao', { type: 'npc_sell', key: iron.key, n: 1e6 }), code('bad_request')); assert.throws(() => act('Cao', { type: 'npc_sell', key: iron.key, n: 999 }), code('no_goods'));
+  for (const [q, re] of [['hola', /^Saludos, Cao Hero/], ['how much is insurance?', /Insurance pays/], ['guards', /A guard costs from \d+/], ['bandidos', /Peleas que este ha ganado en los caminos: \d+/], ['xyzzy', /does not understand/], ['', /Greetings/]]) assert.match(act('Cao', { type: 'talk', text: q }).reply, re, q);
 });

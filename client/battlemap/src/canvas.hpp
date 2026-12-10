@@ -18,6 +18,8 @@ inline Colour mix(Colour x, Colour y, float k) {
   auto m = [k](uint8_t p, uint8_t q) { return uint8_t(p + (q - p) * k); };
   return {m(x.r, y.r), m(x.g, y.g), m(x.b, y.b), x.a + (y.a - x.a) * k};
 }
+struct Picture { int w = 0, h = 0; std::vector<uint8_t> px; }; // RGBA, with its own transparency
+
 struct Rect {
   int x = 0, y = 0, w = 0, h = 0;
   bool has(int px, int py) const { return px >= x && py >= y && px < x + w && py < y + h; }
@@ -70,6 +72,24 @@ class Canvas {
     for (int y = y0; y < y1; y++) { uint8_t* p = &px[(size_t(y) * w + x0) * 4]; for (int x = x0; x < x1; x++, p += 4) blend(p, c, c.a); }
   }
   void round(Rect r, float rad, Colour c) { shape(r, rad, c, 0); }
+  void picture(const Picture& p, Rect r, float a = 1) { // as large as fits in r, in the middle, smoothly scaled
+    if (p.w <= 0 || p.h <= 0 || r.w <= 0 || r.h <= 0 || p.px.size() < size_t(p.w) * p.h * 4) return;
+    const float k = std::min(float(r.w) / float(p.w), float(r.h) / float(p.h)); const int dw = std::max(1, int(float(p.w) * k)), dh = std::max(1, int(float(p.h) * k)), ox = r.x + (r.w - dw) / 2, oy = r.y + (r.h - dh) / 2;
+    const int x0 = std::max(ox, cx0_), x1 = std::min(ox + dw, cx1_), y0 = std::max(oy, cy0_), y1 = std::min(oy + dh, cy1_); const float step = 1 / k; const int n = std::clamp(int(std::ceil(step)), 1, 4); // shrinking averages n × n samples
+    for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) {
+      float r_ = 0, g = 0, b = 0, al = 0;
+      for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) {
+        const float fx = std::clamp((float(x - ox) + (float(i) + 0.5f) / float(n)) * step - 0.5f, 0.f, float(p.w - 1)), fy = std::clamp((float(y - oy) + (float(j) + 0.5f) / float(n)) * step - 0.5f, 0.f, float(p.h - 1));
+        const int ix = int(fx), iy = int(fy); const float tx = fx - float(ix), ty = fy - float(iy);
+        for (int q = 0; q < 4; q++) { const uint8_t* c = &p.px[(size_t(std::min(p.h - 1, iy + (q >> 1))) * p.w + std::min(p.w - 1, ix + (q & 1))) * 4]; const float wa = ((q & 1) ? tx : 1 - tx) * ((q >> 1) ? ty : 1 - ty) * float(c[3]) / 255.f; r_ += float(c[0]) * wa; g += float(c[1]) * wa; b += float(c[2]) * wa; al += wa; }
+      }
+      if (al > 0.001f) dot(x, y, {uint8_t(std::clamp(r_ / al, 0.f, 255.f)), uint8_t(std::clamp(g / al, 0.f, 255.f)), uint8_t(std::clamp(b / al, 0.f, 255.f)), a}, al / float(n * n));
+    }
+  }
+  void ellipse(float x, float y, float rx, float ry, Colour c) { // filled, soft at the edge
+    if (rx <= 0 || ry <= 0) return;
+    for (int py = int(std::floor(y - ry)); py <= int(std::ceil(y + ry)); py++) { const float dy = (float(py) + 0.5f - y) / ry; if (dy * dy >= 1) continue; const float half = rx * std::sqrt(1 - dy * dy); for (int px_ = int(std::floor(x - half)); px_ <= int(std::ceil(x + half)); px_++) { const float e = half - std::fabs(float(px_) + 0.5f - x); if (e > 0) dot(px_, py, c, std::min(1.f, e)); } }
+  }
   void outline(Rect r, float rad, Colour c, float width = 1) { shape(r, rad, c, width); }
   void circle(float x, float y, float r, Colour c) { ring(x, y, r, r + 1, c); }
   void ring(float x, float y, float r, float width, Colour c) {

@@ -3,7 +3,8 @@
 import crypto from 'node:crypto';
 import { BridgeError } from './bridge.js';
 import { START } from './players.js';
-import { COMPANIES, ESCORT, EVERY, RUNS, MAX_STOPS, PACKING, STOP, TRADING, TradeError, companyFee, escortFee, learnGoods, nameOf, powerOf, premiumFor, priceOf, progress, purseOf, reportStock, timing, tradeOf, valueOf, whereIs, worth, danger, chanceToLose } from './trade.js';
+import { talk } from './talk.js';
+import { KEEPER, keeperCats, keeperOf, sellsFor, buysFor, COMPANIES, ESCORT, EVERY, RUNS, MAX_STOPS, PACKING, STOP, TRADING, TradeError, companyFee, escortFee, learnGoods, nameOf, powerOf, premiumFor, priceOf, progress, purseOf, reportStock, timing, tradeOf, valueOf, whereIs, worth, danger, chanceToLose } from './trade.js';
 
 const need = (ok, code, message) => { if (!ok) throw new BridgeError(code, message); };
 const CODE_MS = 10 * 60000, LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -28,10 +29,10 @@ export class Caravan {
   // ── from the game ──
   #player(name, token) { const { w, a } = this.players.owner(name, token), c = a.characters.find((x) => x.id === a.character); need(c, 'no_character', 'choose a character first'); return { w, a, c }; }
   view(name, token) { const { w, a, c } = this.#player(name, token); return this.document(w, a, c); }
-  goods(name, token) { const { w } = this.#player(name, token); return { goods: [...tradeOf(w).goods].map(([sid, g]) => ({ sid, name: g.name, value: g.value })) }; }
+  goods(name, token) { const { w } = this.#player(name, token); return { goods: [...tradeOf(w).goods].map(([sid, g]) => ({ sid, name: g.name, value: g.value, ...(g.type != null ? { type: g.type } : {}) })) }; }
   act(token, body) { // { name, do: { type, … } }
     need(body && typeof body === 'object' && !Array.isArray(body), 'bad_request', 'a JSON object is required'); const { w, a, c } = this.#player(body.name, token), o = body.do; let r;
-    if (o?.type === 'link') r = { code: this.#code(a) }; else if (o?.type === 'unlink') { a.discord = null; r = {}; } else if (o?.type === 'stock') { try { need(o.character === c.id, 'other', 'that is another character'); r = reportStock(w, c.id, o); } catch (e) { throw e instanceof TradeError ? new BridgeError(e.code, e.message) : e; } } else if (o?.type === 'goods') { try { r = { learned: learnGoods(w, o.goods) }; } catch (e) { throw e instanceof TradeError ? new BridgeError(e.code, e.message) : e; } }
+    if (o?.type === 'link') r = { code: this.#code(a) }; else if (o?.type === 'unlink') { a.discord = null; r = {}; } else if (o?.type === 'stock') { try { need(o.character === c.id, 'other', 'that is another character'); r = reportStock(w, c.id, o); } catch (e) { throw e instanceof TradeError ? new BridgeError(e.code, e.message) : e; } } else if (o?.type === 'talk') r = { reply: talk(this.document(w, a, c), o.text, o.lang) }; else if (o?.type === 'goods') { try { r = { learned: learnGoods(w, o.goods) }; } catch (e) { throw e instanceof TradeError ? new BridgeError(e.code, e.message) : e; } }
     else r = this.#do(w, c.id, o);
     return { ok: true, ...r };
   }
@@ -96,6 +97,7 @@ export class Caravan {
       news: t.news.filter((n) => n.who.includes(me)).slice(-20).reverse().map((n) => ({ ...n, siteName: n.site != null ? w.sites[n.site].name : null })),
       rules: { companies: Object.entries(COMPANIES).map(([id, x]) => ({ id, ...x })), escort: ESCORT, every: EVERY, runs: RUNS, stops: MAX_STOPS, packingSeconds: this.#seconds(PACKING), stopSeconds: this.#seconds(STOP) },
       worth: valueOf(w, { cats: p.cats, goods: p.goods }),
+      keeper: { name: KEEPER.name, cats: keeperCats(w), buy: KEEPER.buy, sell: KEEPER.sell, kinds: KEEPER.kinds, won: keeperOf(w).won, sold: keeperOf(w).sold, bought: keeperOf(w).bought, goods: keeperOf(w).goods.map((g) => ({ ...this.#good(w, g), price: sellsFor(w, g.sid) })), offers: p.goods.map((g) => ({ key: g.key, price: buysFor(w, g.sid) })) },
     };
   }
 }

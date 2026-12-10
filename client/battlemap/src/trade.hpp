@@ -3,10 +3,11 @@
 #pragma once
 #include <memory>
 #include "command.hpp"
+#include "icons.hpp"
 
 namespace aow {
 
-struct Trade { bool known = false; std::string error; J data; std::shared_ptr<const J> goods; int reply = 0; bool ok = false; std::string code, answer; }; // goods: every kind of thing there is, for the searches
+struct Trade { bool known = false; std::string error; J data; std::shared_ptr<const J> goods; std::shared_ptr<const std::map<std::string, std::string>> icons; int reply = 0; bool ok = false; std::string code, answer; }; // goods: every kind of thing there is, for the searches; icons: the picture of each kind on show
 
 struct TradeWords {
   const Words& t; explicit TradeWords(const Words& w) : t(w) {}
@@ -52,12 +53,13 @@ class Ui : public RealmUi {
   void compose(int to, int money, std::vector<Some> a, std::vector<Some> b) { to_ = to; giveCats = money; give_ = std::move(a); want_ = std::move(b); guards = 2; mercs = 1; insured = true; note.clear(); page_ = 1; }
   Action second() { return ask.empty() ? Action::None : now.text ? (cancel(), Action::None) : now.options.empty() ? (cancel(), Action::None) : answer(now.options[now.options.size() > 1 ? 1 : 0].value); }
   void setTrade(const Trade& n) {
-    if (n.reply != trade_.reply) { busy = false; ours = true; good = n.ok; note = n.ok ? (n.code == "link" ? t("Within ten minutes write in Discord:  /link ", "Antes de diez minutos escribe en Discord:  /link ") + n.answer : n.answer.empty() ? t("Done.", "Hecho.") : n.answer) : tw().refusal(n.code, n.answer); if (n.ok && sending) { give_.clear(); want_.clear(); giveCats = wantCats = 0; } sending = false; }
+    if (n.reply != trade_.reply && n.code == "talk") { busy = false; ours = true; note.clear(); hear(n.answer); trade_ = n; if (!trade_.data.is_object()) trade_.known = false; return; }
+    if (n.reply != trade_.reply) { busy = false; ours = true; good = n.ok; note = n.ok ? (n.code.rfind("link", 0) == 0 ? t("Within ten minutes write in Discord:  /link ", "Antes de diez minutos escribe en Discord:  /link ") + n.answer + (n.code == "link_copied" ? t("   (copied: paste it with Ctrl+V)", "   (copiado: pégalo con Ctrl+V)") : "") : n.answer.empty() ? t("Done.", "Hecho.") : n.answer) : tw().refusal(n.code, n.answer); if (n.ok && sending) { give_.clear(); want_.clear(); giveCats = wantCats = 0; } sending = false; }
     trade_ = n; if (!trade_.data.is_object()) trade_.known = false;
   }
 
  protected:
-  Trade trade_; int page_ = 0, ship_ = -1, to_ = -1, giveCats = 0, wantCats = 0, guards = 0, mercs = 0; bool insured = false, sending = false; std::vector<Some> give_, want_;
+  Trade trade_; std::vector<std::pair<bool, std::string>> chat_; double talking_ = -1; int page_ = 0, ship_ = -1, to_ = -1, giveCats = 0, wantCats = 0, guards = 0, mercs = 0; bool insured = false, sending = false; std::vector<Some> give_, want_;
   static constexpr uint32_t CRIMSON = 0xE22222;
 
   static std::string cap(std::string s_) { if (!s_.empty() && s_[0] >= 'a' && s_[0] <= 'z') s_[0] = char(s_[0] - 32); return s_; }
@@ -211,13 +213,88 @@ class Ui : public RealmUi {
       if (!l.empty()) buttons(c, {q.x + u(12), q.y + u(94), int(l.size()) * u(200), 0}, l, int(l.size()));
     });
   }
+  // ── the Red Caravaneer: he keeps the depot, sells what he has won on the roads, buys from depots and answers questions ──
+  const J& keeper() const { return detail::at(trade_.data, "keeper"); }
+  void hear(const std::string& s_) { if (s_.empty()) return; chat_.push_back({false, s_}); if (chat_.size() > 40) chat_.erase(chat_.begin()); talking_ = clock() + std::min(6.0, 0.8 + 0.035 * double(s_.size())); }
+  Action spoke() override {
+    std::string q = said; while (!q.empty() && q.back() == ' ') q.pop_back(); if (q.empty() || busy) return Action::None; said.clear(); chat_.push_back({true, q}); if (chat_.size() > 40) chat_.erase(chat_.begin());
+    return deal({{"type", "talk"}, {"text", q}, {"lang", t.es ? "es" : "en"}});
+  }
+  const Picture* pictureOf(const J& g) const { if (!trade_.icons) return nullptr; const auto i = trade_.icons->find(str(g, "sid")); return i == trade_.icons->end() ? nullptr : iconAt(i->second); }
+  void icon(Canvas& c, Rect r, const J& g) { // the game's own picture of it, or a crate with its first letter
+    c.round(r, float(u(6)), rgb(0x1A2028)); c.outline(r, float(u(6)), rgb(0x3A2C2E));
+    if (const Picture* p = pictureOf(g)) { c.picture(*p, r.inset(u(3))); return; }
+    const Rect b = r.inset(std::max(u(7), r.w / 5)); const float w = std::max(1.f, 1.5f * s); c.round(b, float(u(2)), rgb(0x6B4E2E)); c.outline(b, float(u(2)), rgb(0x3E2B18), w); c.line(float(b.x), float(b.y), float(b.x + b.w), float(b.y + b.h), w, rgb(0x3E2B18)); c.line(float(b.x + b.w), float(b.y), float(b.x), float(b.y + b.h), w, rgb(0x3E2B18));
+    const std::string n = str(g, "name"); if (!n.empty() && uint8_t(n[0]) < 128) c.textHalo(b.x + b.w / 2 - c.textWidth(n.substr(0, 1), u(13), true) / 2, b.y + b.h / 2 - u(9), n.substr(0, 1), u(13), rgb(0xFFE6C0), true);
+  }
+  void ware(Canvas& c, Rect q, const J& g, const std::string& price, const std::string& sub, bool his) { // one kind of goods, with its picture on the outer side
+    card(c, q, over(q)); const int is_ = q.h - u(8); const Rect pic = his ? Rect{q.x + q.w - is_ - u(4), q.y + u(4), is_, is_} : Rect{q.x + u(4), q.y + u(4), is_, is_}; icon(c, pic, g);
+    const int x = his ? q.x + u(12) : pic.x + pic.w + u(10), w = q.w - is_ - u(26); const int top = q.y + (q.h - u(56)) / 2; c.text(x, top, c.ellipsis(many(g), u(14), w, true), u(14), rgb(TEXT), true);
+    c.text(x, top + u(21), c.ellipsis(price, u(12), w, true), u(12), rgb(GOLD), true); c.text(x, top + u(39), c.ellipsis(sub, u(11), w), u(11), rgb(DIM));
+  }
+  // A hiver of Crimson Caravan, standing with his pack: he breathes, his antennae move, he blinks, and his mandible goes while he speaks.
+  // Kenshi's own model cannot be shown here (the plugin draws this screen, not the game), so he is drawn in the hivers' shape.
+  static void caravaneer(Canvas& c, float gx, float gy, float k, float T, bool speaking) {
+    const float br = std::sin(T * 1.9f), bob = br * 0.8f * k, tilt = std::sin(T * 0.45f) * 1.1f * k + (speaking ? std::sin(T * 5.f) * 0.6f * k : 0), line1 = std::max(1.f, k);
+    const Colour body = rgb(CRIMSON), deep = rgb(0x9E1717), shade = rgb(0x6E0F0F), pack = rgb(0x5B3A22), gold = rgb(0xE0B04A);
+    for (int i = 3; i > 0; i--) c.ellipse(gx + 4 * k, gy - 52 * k, (30 + 6 * float(i)) * k, (58 + 6 * float(i)) * k, rgb(0xFF2828, 0.035f));
+    c.ellipse(gx + 2 * k, gy, 24 * k, 4 * k, rgb(0x000000, 0.45f));
+    // the pack, behind him: a crate, a bedroll and a lantern that swings
+    const Rect bag_{int(gx - 27 * k), int(gy - 88 * k + bob), int(21 * k), int(36 * k)}; c.round(bag_, 3 * k, pack); c.outline(bag_, 3 * k, rgb(0x2E1D10), std::max(1.f, 1.2f * k));
+    c.round({int(gx - 30 * k), int(gy - 62 * k + bob), int(14 * k), int(12 * k)}, 1.5f * k, rgb(0x7A5630)); c.line(gx - 30 * k, gy - 56 * k + bob, gx - 16 * k, gy - 56 * k + bob, line1, rgb(0x3E2B18));
+    c.ellipse(gx - 16 * k, gy - 91 * k + bob, 13 * k, 4.6f * k, rgb(0x8C7B5A)); c.ellipse(gx - 16 * k, gy - 92 * k + bob, 12 * k, 3.4f * k, rgb(0x9E8D69));
+    const float lx = gx - 29 * k + std::sin(T * 1.3f) * 2.2f * k, ly = gy - 70 * k + bob; c.line(gx - 27 * k, gy - 80 * k + bob, lx, ly, std::max(1.f, 0.8f * k), rgb(0x2A2A2A)); c.round({int(lx - 3 * k), int(ly), int(6 * k), int(8 * k)}, 1.5f * k, rgb(0x3A3A3A)); c.ellipse(lx, ly + 4 * k, 2.2f * k, 2.6f * k, rgb(0xFFC860, 0.6f + 0.25f * std::sin(T * 7.f)));
+    // long legs that bend backwards, as hivers' do
+    for (int d : {-1, 1}) { const float f = float(d), hx = gx + f * 4 * k, hy = gy - 44 * k + bob * 0.3f, kx = gx + f * 4 * k + 6 * k, ky = gy - 27 * k, ax = gx + f * 5 * k - 3 * k, ay = gy - 9 * k, fx = gx + f * 6 * k + 5 * k; const Colour l = d < 0 ? shade : deep;
+      c.line(hx, hy, kx, ky, 5 * k, l); c.circle(kx, ky, 2.6f * k, l); c.line(kx, ky, ax, ay, 4 * k, l); c.circle(ax, ay, 2 * k, l); c.line(ax, ay, fx, gy - 1 * k, 3.2f * k, l); c.ellipse(fx, gy - 1 * k, 3.4f * k, 1.6f * k, l); }
+    // the body leans forward; a sash with the gold mark of the company
+    const float px = gx + 1 * k, py = gy - 44 * k + bob * 0.4f, cx_ = gx + 6 * k, cy_ = gy - 72 * k + bob; c.line(px, py, cx_, cy_, 14 * k, body); c.circle(px, py, 7 * k, body); c.circle(cx_, cy_, 8.5f * k, body);
+    for (int i = 0; i < 3; i++) c.line(px - 5 * k + float(i) * 2 * k, py - 6 * k - float(i) * 7 * k, px + 6 * k + float(i) * 2 * k, py - 7 * k - float(i) * 7 * k, std::max(1.f, 0.9f * k), rgb(0xB51C1C)); // plates of the shell
+    c.line(cx_ - 7 * k, cy_ - 3 * k, px + 7 * k, py + 1 * k, 3.4f * k, rgb(0x4A1010)); c.circle((cx_ + px) / 2, (cy_ + py) / 2 - 1 * k, 2.6f * k, gold); c.line(gx - 18 * k, gy - 84 * k + bob, cx_ - 4 * k, cy_ + 2 * k, 2.2f * k, rgb(0x2E1D10)); // a strap of the pack
+    // arms: one holds the strap, the other moves as he talks
+    { const float sx = cx_ - 3 * k, sy = cy_ - 2 * k, ex = sx - 3 * k, ey = sy + 13 * k, wx = sx - 6 * k, wy = sy + 9 * k; c.line(sx, sy, ex, ey, 3.6f * k, shade); c.line(ex, ey, wx, wy, 3 * k, shade); c.circle(wx, wy, 2 * k, shade); }
+    { const float wave = speaking ? std::sin(T * 6.f) : std::sin(T * 0.8f) * 0.25f, sx = cx_ + 5 * k, sy = cy_ - 1 * k, ex = sx + 8 * k, ey = sy + 11 * k - (speaking ? 5 * k : 0), wx = ex + 7 * k + wave * 2 * k, wy = ey + (speaking ? -9 * k + wave * 3 * k : 9 * k); c.line(sx, sy, ex, ey, 3.8f * k, deep); c.circle(ex, ey, 2.2f * k, deep); c.line(ex, ey, wx, wy, 3.2f * k, deep);
+      for (int f = -1; f <= 1; f++) c.line(wx, wy, wx + 3 * k + float(f) * 0.8f * k, wy + (speaking ? -3 * k : 3 * k) + float(f) * 1.6f * k, std::max(1.f, 0.9f * k), deep); }
+    // the neck reaches forward to a long head with a beak; antennae that sway
+    const float hx = gx + 15 * k + tilt, hy = gy - 88 * k + bob * 1.2f; c.line(cx_ + 2 * k, cy_ - 6 * k, hx - 2 * k, hy + 3 * k, 5 * k, deep);
+    for (int d : {0, 1}) { const float base = hx - 4 * k + float(d) * 5 * k, sway = std::sin(T * (1.6f + 0.4f * float(d)) + float(d)) * 3.2f * k, mx = base - 3 * k + sway * 0.5f, my = hy - 15 * k, tx = base - 6 * k + sway, ty = hy - 26 * k + std::cos(T * 1.3f + float(d)) * 1.2f * k; c.line(base, hy - 6 * k, mx, my, std::max(1.f, 1.5f * k), deep); c.line(mx, my, tx, ty, std::max(1.f, 1.2f * k), deep); c.circle(tx, ty, 1.5f * k, rgb(0xFF5A4E)); }
+    c.ellipse(hx, hy, 10 * k, 7.6f * k, body); c.ellipse(hx - 1.5f * k, hy - 2.4f * k, 7 * k, 3.5f * k, rgb(0xF04040));
+    const float open = speaking ? (0.5f + 0.5f * std::sin(T * 16.f)) * 3.2f * k : 0.3f * k; c.triangle(hx + 7 * k, hy - 3 * k, hx + 7 * k, hy + 1.6f * k, hx + 16 * k, hy - 1 * k, rgb(0xB01C1C)); c.triangle(hx + 6 * k, hy + 2 * k, hx + 6 * k, hy + 5 * k, hx + 14 * k, hy + 1.5f * k + open, rgb(0x8A1414)); // beak and the mandible that moves
+    const bool shut = std::fmod(T + 1.7f, 5.1f) < 0.12f; if (shut) c.line(hx + 1 * k, hy - 1.6f * k, hx + 5.4f * k, hy - 1.6f * k, std::max(1.f, 0.9f * k), rgb(0x1A0606)); else { c.ellipse(hx + 3.2f * k, hy - 1.6f * k, 2.6f * k, 2 * k, rgb(0x1A0606)); c.circle(hx + 3.9f * k, hy - 2.3f * k, std::max(0.8f, 0.7f * k), rgb(0xFFE0C0)); }
+  }
+  void keeperPage(Canvas& c, Rect b) {
+    if (field == 0 && ask.empty()) field = 4; // what the player writes here is for him
+    const J& k = keeper(); const auto &his = list(k, "goods"), &dep = list(you(), "depot"), &offers = list(k, "offers"); const int g = u(14), side = std::min(u(420), (b.w - 2 * g) * 3 / 10), mid = b.w - 2 * side - 2 * g;
+    auto paid = [&](const std::string& key) { for (const J& o : offers) if (str(o, "key") == key) return num(o, "price"); return 0; };
+    const Rect l = box(c, {b.x, b.y, side, b.h}, t("YOUR DEPOT · SELL TO HIM", "TU DEPÓSITO · VÉNDELE")), r = box(c, {b.x + b.w - side, b.y, side, b.h}, t("WHAT HE CARRIES · BUY", "LO QUE LLEVA · CÓMPRALE")), m{b.x + side + g, b.y, mid, b.h};
+    if (dep.empty()) para(c, l.x + u(4), l.y + u(4), l.w - u(8), t("Your depot is empty. Hand goods over in Goods; then you can sell them to him here.", "Tu depósito está vacío. Entrega mercancía en Mercancía y aquí podrás vendérsela."), DIM, 13, 4);
+    rows(c, l, 68, int(dep.size()), u(84), [&](int i, Rect q) { const J& x = dep[size_t(i)]; const int p = paid(str(x, "key")); ware(c, q, x, p ? t("He pays ", "Te paga ") + cats(p) + t(" each", " cada uno") : t("He does not buy it", "No lo compra"), t("in your depot", "en tu depósito"), false); if (!p) return; const J copy = x;
+      hit(q, [this, copy, p] { const int n = num(copy, "n"), most = std::max(1, std::min(n, num(keeper(), "cats") / std::max(1, p))); const std::string key = str(copy, "key"); return then_({number("n", t("Sell to him: ", "Venderle: ") + str(copy, "name") + " · " + cats(p) + t(" each", " cada uno"), most)}, [this, key, most](const J& d) { const int q_ = std::clamp(num(d, "n"), 0, most); return q_ ? deal({{"type", "npc_sell"}, {"key", key}, {"n", q_}}) : Action::None; }); }); });
+    if (his.empty()) para(c, r.x + u(4), r.y + u(4), r.w - u(8), t("He has nothing yet. He keeps what he takes from those who attack his hivers, and what players sell him.", "Aún no tiene nada. Guarda lo que quita a quienes atacan a sus hivers, y lo que le venden los jugadores."), DIM, 13, 4);
+    rows(c, r, 69, int(his.size()), u(84), [&](int i, Rect q) { const J& x = his[size_t(i)]; ware(c, q, x, cats(num(x, "price")) + t(" each", " cada uno"), t("into your depot", "a tu depósito"), true); const J copy = x;
+      hit(q, [this, copy] { const int price = std::max(1, num(copy, "price")), most = std::max(1, std::min(num(copy, "n"), num(you(), "depotCats") / price)); const std::string key = str(copy, "key"); return then_({number("n", t("Buy: ", "Comprar: ") + str(copy, "name") + " · " + cats(price) + t(" each", " cada uno"), most)}, [this, key, most](const J& d) { const int q_ = std::clamp(num(d, "n"), 0, most); return q_ ? deal({{"type", "npc_buy"}, {"key", key}, {"n", q_}}) : Action::None; }); }); });
+    // in the middle: he himself, and what he says
+    const int stageH = std::clamp(m.h * 2 / 5, u(170), u(300)); const Rect st{m.x, m.y, m.w, stageH}; const float T = float(std::fmod(clock(), 3600.0)); alive_ = true; c.clip(st);
+    for (int i = 0; i < 24; i++) c.fill({st.x, st.y + i * st.h / 24, st.w, st.h / 24 + 1}, mix(rgb(0x1E1416), rgb(0x3A2620), float(i) / 24.f));
+    const float gy = float(st.y + st.h - u(26)); c.fill({st.x, int(gy), st.w, st.y + st.h - int(gy)}, rgb(0x2B201B)); c.line(float(st.x), gy, float(st.x + st.w), gy, std::max(1.f, s), rgb(0x4A3428));
+    for (int i = 0; i < 5; i++) { const float x = float(st.x) + float(st.w) * (0.1f + 0.2f * float(i)); c.line(x, gy, x + 3 * s, gy - 4 * s, std::max(1.f, s), rgb(0x4A3428, 0.6f)); }
+    caravaneer(c, float(st.x + st.w / 2) - 10 * s, gy, float(stageH - u(40)) / 120.f, T, talking_ > clock()); c.clipAll(); c.outline(st, float(u(8)), rgb(0x5A2A2A));
+    int y = st.y + st.h + u(10); c.text(m.x, y, t("Red Caravaneer", "Caravanero Rojo"), u(17), rgb(0xFF5A4E), true);
+    c.textRight(m.x + m.w, y + u(2), "cats: " + t.compact(num(k, "cats")) + t(" · fights won: ", " · peleas ganadas: ") + t.number(num(k, "won")), u(12), rgb(DIM)); y += u(30);
+    const Rect log{m.x, y, m.w, m.y + m.h - y - u(50)}; if (log.h < u(40)) return; c.round(log, float(u(8)), rgb(0x141A20)); c.outline(log, float(u(8)), rgb(LINE)); c.clip(log.inset(u(2)));
+    std::vector<std::pair<bool, std::string>> shown = chat_; if (shown.empty()) shown.push_back({false, t("Greetings. This one keeps the depot of Crimson Caravan. Ask where your goods are, what this one sells, or about guards, insurance and routes.", "Saludos. Este guarda el depósito de Crimson Caravan. Pregunta dónde está tu mercancía, qué vende este, o por guardias, seguro y rutas.")});
+    int by = log.y + log.h - u(10); const int bw = log.w * 4 / 5;
+    for (size_t i = shown.size(); i-- > 0 && by > log.y;) { const bool mine = shown[i].first; const auto lines = c.wrap(shown[i].second, u(13), bw - u(24), 8); int tw_ = 0; for (const std::string& z : lines) tw_ = std::max(tw_, c.textWidth(z, u(13))); const int h = int(lines.size()) * u(19) + u(14), qw = std::min(bw, tw_ + u(26)); by -= h; const Rect q{mine ? log.x + log.w - qw - u(10) : log.x + u(10), by, qw, h};
+      c.round(q, float(u(8)), mine ? rgb(0x26313C) : rgb(0x3A1618)); c.outline(q, float(u(8)), mine ? rgb(LINE) : rgb(0x7A2A2A)); for (size_t j = 0; j < lines.size(); j++) c.text(q.x + u(12), q.y + u(7) + int(j) * u(19), lines[j], u(13), rgb(mine ? TEXT : 0xFFD9D2)); by -= u(8); }
+    c.clipAll(); const int iy = m.y + m.h - u(42); input(c, {m.x, iy, m.w - u(118), u(42)}, 4, said, t("Ask him something…", "Pregúntale algo…")); button(c, {m.x + m.w - u(110), iy, u(110), u(42)}, t("Say", "Decir"), true, [this] { field = 4; return spoke(); });
+  }
   void market(Canvas& c, Rect b) override {
     panes.clear(); if (!trade_.known) { const std::string e = trade_.error; message(c, b, e.empty() ? t("Asking the caravan…", "Consultando a la caravana…") : t("There is nothing to trade yet", "Aún no hay nada con que comerciar"), {e.empty() ? "" : tw().refusal(trade_.code, e), e.empty() ? "" : t("Choose a character in the Play tab.", "Elige un personaje en la pestaña Jugar.")}); return; }
     int x = b.x + u(20), y = b.y + u(14); const int w = b.w - u(40); hiver(c, float(x + u(16)), float(y + u(20)), 1.3f * s); c.text(x + u(44), y - u(2), "CRIMSON CARAVAN", u(21), rgb(0xFF5A4E), true); c.text(x + u(44), y + u(26), t("Red hivers. They always arrive.", "Hivers rojos. Siempre llegan."), u(13), rgb(DIM));
     int waiting_ = 0; for (const J& d : list(trade_.data, "trades")) waiting_ += is(d, "forMe") && !is(d, "open"); int asked = 0; for (const J& d : list(trade_.data, "routes")) asked += is(d, "forMe"); const size_t road = list(trade_.data, "shipments").size(); auto n = [](const std::string& s_, size_t k) { return k ? s_ + " (" + std::to_string(k) + ")" : s_; };
     c.textRight(x + w, y, t.compact(num(you(), "depotCats")), u(20), rgb(GOLD), true); c.textRight(x + w, y + u(27), t("cats in the depot", "cats en el depósito"), u(11), rgb(DIM)); c.textRight(x + w - u(150), y, t.compact(detail::num(you(), "value")), u(20), rgb(TEXT), true); c.textRight(x + w - u(150), y + u(27), t("worth in all", "valor total"), u(11), rgb(DIM)); y += u(56);
-    const std::string names[] = {t("Goods", "Mercancía"), n(t("Offers", "Ofertas"), size_t(waiting_)), n(t("On the road", "En camino"), road), n(t("Trade routes", "Rutas comerciales"), size_t(asked))}; for (int i = 0; i < 4; i++) { const Rect q{x, y, c.textWidth(names[i], u(13), true) + u(28), u(30)}; small(c, q, names[i], page_ == i, [this, i] { page_ = i; note.clear(); return Action::None; }); x += q.w + u(6); }
-    y += u(42); const Rect body{b.x + u(20), y, w, b.y + b.h - y - u(48)}; status(c, {body.x, b.y + b.h - u(42), w, u(36)}); if (body.h < u(60)) return; if (page_ == 0) goodsPage(c, body); else if (page_ == 1) offersPage(c, body); else if (page_ == 2) roadPage(c, body); else routesPage(c, body);
+    const std::string names[] = {t("Goods", "Mercancía"), n(t("Offers", "Ofertas"), size_t(waiting_)), n(t("On the road", "En camino"), road), n(t("Trade routes", "Rutas comerciales"), size_t(asked)), t("Red Caravaneer", "Caravanero Rojo")}; for (int i = 0; i < 5; i++) { const Rect q{x, y, c.textWidth(names[i], u(13), true) + u(28), u(30)}; small(c, q, names[i], page_ == i, [this, i] { page_ = i; note.clear(); field = i == 4 ? 4 : 0; return Action::None; }); x += q.w + u(6); }
+    y += u(42); const Rect body{b.x + u(20), y, w, b.y + b.h - y - u(48)}; status(c, {body.x, b.y + b.h - u(42), w, u(36)}); if (body.h < u(60)) return; if (page_ == 0) goodsPage(c, body); else if (page_ == 1) offersPage(c, body); else if (page_ == 2) roadPage(c, body); else if (page_ == 3) routesPage(c, body); else keeperPage(c, body);
   }
 };
 
