@@ -11,6 +11,8 @@
     "start": "npm run build && node src/server.js"
   },
   "dependencies": {
+    "@turf/difference": "^7.5.1",
+    "@turf/helpers": "^7.5.1",
     "maplibre-gl": "^6.21.0"
   },
   "devDependencies": {

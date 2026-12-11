@@ -1,5 +1,6 @@
 import { Map as MLMap, Popup, NavigationControl, ScaleControl, FullscreenControl, getVersion, setWorkerUrl } from 'maplibre-gl';
 import { rowsOf, eventFeature, assetFeature, feedLine } from './normalize.js';
+import { initFrontline } from './frontline.js';
 
 setWorkerUrl(new URL(`./maplibre-gl-worker.mjs?v=${getVersion()}`, import.meta.url).toString());
 
@@ -27,7 +28,7 @@ function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.
 // Layer toggles and region picker as one MapLibre control.
 class LayersControl {
   onAdd() {
-    const c = el('div', 'maplibregl-ctrl bm-ctrl');
+    const c = el('div', 'maplibregl-ctrl bm-ctrl'); this.box = c;
     this.select = el('select', 'bm-pill'); this.select.title = 'Region'; this.select.append(new Option('All regions', 'all'));
     this.select.addEventListener('change', () => { state.region = this.select.value; state.events.clear(); loadEvents(); resubscribe(); });
     c.append(this.select);
@@ -141,6 +142,7 @@ map.on('load', async () => {
   map.on('mouseleave', 'bm-clusters', () => { map.getCanvas().style.cursor = ''; });
   let t; map.on('moveend', () => { clearTimeout(t); t = setTimeout(() => { resubscribe(); if (!state.live) loadAssets(); }, 400); });
 
+  initFrontline(map, { el: layers.box, before: 'bm-clusters', say }).catch((e) => say(`front line: ${e.message}`));
   const st = await get('/api/battlemap/status').catch(() => ({ enabled: false }));
   if (!st.enabled) return say('battlemap.online off: set BATTLEMAP_API_KEY in ~/.env.services and restart the server');
   get('/api/battlemap/regions').then((r) => layers.setRegions(rowsOf(r, 'regions', 'data'))).catch(() => {});
