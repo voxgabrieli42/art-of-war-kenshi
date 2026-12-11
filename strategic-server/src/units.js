@@ -62,11 +62,17 @@ export function postOf(w, f, m) {
   return null;
 }
 const skillOf = (f, u) => { const m = u.leader.member != null ? memberOf(f, u.leader.member) : null; return m && !m.jail ? m.skill : u.leader.skill; };
+// How well trained a unit is: how much it is worth, and how easily it panics (battle.js). Battles teach, up to crack troops.
+export const TRAINING = { recruit: { power: 0.85, fear: 2.2 }, trained: { power: 1, fear: 1 }, veteran: { power: 1.1, fear: 0.6 }, crack: { power: 1.2, fear: 0.35 }, special: { power: 1.3, fear: 0.2 } };
+export const TRAIN_LADDER = ['recruit', 'trained', 'veteran', 'crack'];
+export const trainOf = (army, u) => u.train ?? (u.special ? 'special' : army.levy ? 'recruit' : army.elite ? 'crack' : 'trained');
+const PANIC = { attack: -0.9, defence: -0.6, loss: 1.6 }; // a unit in panic for a day: it obeys no order
 export function tactics(f, army) {
-  const out = { attack: 1, defence: 1, loss: 1, supply: 0, morale: 0, works: 0 }; if (!army.units || army.units.every((u) => u.order === 'line')) return out;
+  const out = { attack: 1, defence: 1, loss: 1, supply: 0, morale: 0, works: 0 }; if (!army.units || army.units.every((u) => u.order === 'line' && !u.panic && trainOf(army, u) === 'trained')) return out;
   const total = army.units.reduce((a, u) => a + u.n, 0) || 1, pinned = army.units.filter((u) => ['hold', 'line', 'assault'].includes(u.order)).reduce((a, u) => a + u.n, 0) / total >= 0.35; out.loss = 0;
   for (const u of army.units) {
-    const o = UNIT_ORDERS[u.order], share = u.n / total, k = 0.7 + 0.6 * skillOf(f, u) + (u.special ? 0.3 : 0), good = (v) => (v > 0 ? v * k : v);
+    const o = u.panic ? PANIC : UNIT_ORDERS[u.order], share = u.n / total, k = (0.7 + 0.6 * skillOf(f, u) + (u.special ? 0.3 : 0)) * TRAINING[trainOf(army, u)].power, good = (v) => (v > 0 ? v * k : v);
+    if (u.order === 'line' && !u.panic) { out.attack += share * (TRAINING[trainOf(army, u)].power - 1); out.defence += share * (TRAINING[trainOf(army, u)].power - 1); }
     out.attack += share * (u.order === 'flank' && !pinned ? -0.2 : good(o.attack)); out.defence += share * good(o.defence); out.loss += share * (1 + (o.loss - 1) * 0.5);
     out.supply += share * (o.supply || 0); out.morale += share * (o.morale || 0); out.works += (o.works || 0) * (u.special ? 1 : 0.3) * Math.min(1, u.n / 4) * k;
   }
@@ -94,7 +100,7 @@ export function dispatchCommander(w, f, m, army) {
 // Whole numbers for people to read, that still add up to the army.
 export function showUnits(f, army) {
   const list = unitsOf(army), total = Math.round(army.troops), n = list.map((u) => Math.floor(u.n)); let left = total - n.reduce((a, b) => a + b, 0); for (let i = 0; left > 0 && n.length; i = (i + 1) % n.length, left--) n[i]++;
-  return list.map((u, i) => { const z = sizeOf(n[i]), m = u.leader.member != null ? memberOf(f, u.leader.member) : null; return { id: u.id, name: u.name, type: z.type, troops: n[i], order: u.order, special: u.special, leader: { title: z.lead, name: m ? m.name : u.leader.name, member: m ? m.id : null }, men: (u.men ?? []).map((id) => memberOf(f, id)).filter(Boolean).map((x) => ({ id: x.id, name: x.name })) }; });
+  return list.map((u, i) => { const z = sizeOf(n[i]), m = u.leader.member != null ? memberOf(f, u.leader.member) : null; return { id: u.id, name: u.name, type: z.type, troops: n[i], order: u.order, special: u.special, train: trainOf(army, u), panic: !!u.panic, leader: { title: z.lead, name: m ? m.name : u.leader.name, member: m ? m.id : null }, men: (u.men ?? []).map((id) => memberOf(f, id)).filter(Boolean).map((x) => ({ id: x.id, name: x.name })) }; });
 }
 
 // ───────────── Orders ─────────────

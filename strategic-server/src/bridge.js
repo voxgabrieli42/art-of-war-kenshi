@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { addPlayerFaction, breakaway, NEWCOMER_DAYS, newcomer, issueOrder, setPlayerOnline, commitCrime, rulerOf, seasonOf, lordOf, atWar, OFFENCES } from './sim.js';
+import { KIT } from './battle.js';
 
 export const PROTOCOL = 1;
 export const MAX_LINE = 64 * 1024;
@@ -85,7 +86,8 @@ export const cleanOrder = (o) => {
   for (const k of ['type', 'job', 'rank', 'offence', 'punishment', 'building', 'kind', 'office', 'edict', 'proposal', 'means', 'movement', 'method', 'order', 'role', 'as']) if (typeof o[k] === 'string') out[k] = o[k].slice(0, 40);
   for (const k of ['name', 'text']) if (typeof o[k] === 'string') out[k] = cleanName(o[k], k === 'text' ? 160 : 40); // other players read these
   for (const k of ['member', 'site', 'from', 'to', 'amount', 'days', 'army', 'general', 'faction', 'unit', 'with', 'band', 'id', 'target', 'war', 'cities', 'politics']) if (isNum(o[k])) out[k] = o[k];
-  for (const k of ['on', 'force']) if (typeof o[k] === 'boolean') out[k] = o[k];
+  for (const k of ['on', 'force', 'levy']) if (typeof o[k] === 'boolean') out[k] = o[k];
+  if (o.kit && typeof o.kit === 'object' && !Array.isArray(o.kit)) { out.kit = {}; for (const [k, v] of Object.entries(o.kit).slice(0, 10)) if (Object.hasOwn(KIT, k) && (isNum(v) || typeof v === 'boolean')) out.kit[k] = v; } // only known equipment; amounts are checked by battle.js
   return out;
 };
 

@@ -7,7 +7,8 @@ import { sitesOf, popOf, rankOf, allied } from './sim.js';
 import { hopCost, armiesOf, seasonOf } from './armies.js';
 import { rulerOf, titleOf } from './hierarchy.js';
 import { sizeOf } from './units.js';
-import { BridgeError, HIDDEN } from './bridge.js'; // the same fog of war as the bridge
+import { BridgeError, HIDDEN } from './bridge.js';
+import { battlesShown } from './battle.js'; // the same fog of war as the bridge
 
 const ROWS = ['North', 'Central', 'South'], COLS = ['West', '', 'East'];
 export const REGIONS = ROWS.flatMap((r) => COLS.map((c) => {
@@ -96,6 +97,7 @@ export function mapDocument(w, { map = null, speed = null, events = 300 } = {}) 
     game: map ? { minX: map.minX, maxX: map.maxX, minZ: map.minZ, maxZ: map.maxZ } : null, regions: REGIONS,
     sites: w.sites.map((s) => ({ id: s.id, name: s.name, x: Number(s.x.toFixed(1)), y: Number(s.y.toFixed(1)), owner: s.owner, tier: s.tier, terrain: s.terrain, garrison: Math.round(s.garrison), region: regionOf(w, s) })),
     factions: factionStatus(w), assets: assets(w),
+    battles: battlesShown(w), // a battle is seen by all: its armies, its dead and its fallen
     wars: [...w.wars.values()].map((x) => ({ a: x.a, b: x.b, since: x.start, civil: !!x.civil })), alliances: [...w.alliances].map((k) => k.split('-').map(Number)),
     events: visibleEvents(w).slice(-events).map((e) => publicEvent(w, e)).reverse(),
     players: [...(w.accounts?.values() ?? [])].map((a) => ({ name: a.name, online: !!a.online, faction: a.faction ?? null })), // never where they are
