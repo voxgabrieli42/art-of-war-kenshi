@@ -1,4 +1,5 @@
 import { generateWorld, TIERS } from './world.js';
+import { sweepTables } from './wartable.js';
 import { factionName, leaderName, compass } from './names.js';
 import { stepArmies, aiArmies, seasonOf, armiesOf } from './armies.js';
 import { initHierarchy, stepHierarchy, rulerOf as rulerOfFaction, refreshLeader, getMods, succeedRuler, onSiteCaptured, recruitMembers, distributeMembers, pickRebelGovernor, hasRebelGovernor, titleOf } from './hierarchy.js';
@@ -894,6 +895,7 @@ export function step(w) {
   cleanup(w);
   stepCohesion(w);
   cleanup(w);
+  sweepTables(w);
   if (w.tick % 25 === 0) record(w);
 }
 

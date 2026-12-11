@@ -8,7 +8,8 @@ import { titleOf } from './hierarchy.js';
 import { realmOf } from './realm.js';
 import { OFFICES, nobleStyle } from './empire.js';
 import { postOf } from './units.js';
-import { REGIONS, regionOf } from './mapapi.js';
+import { REGIONS, regionOf, colourOf } from './mapapi.js';
+import { tablesFor, tableView, editTable, sweepTables } from './wartable.js';
 
 export const SEASON_DAYS = 63, MAX_CHARACTERS = 8;
 const DAY = 86400000, HOUR = 3600000;
@@ -134,6 +135,17 @@ export class Players {
   order(token, body) { // { name, order: { type, … } }
     need(body && typeof body === 'object' && !Array.isArray(body), 'bad_request', 'a JSON object is required');
     const { w, a } = this.#commander(body.name, token); return { order: this.bridge.order(w, a, body.order) };
+  }
+
+  // War tables in the tents of armies of the player's nation and its allies. Without an army: the tables they may stand at.
+  table(name, token, army) {
+    const { w, f } = this.#commander(name, token); sweepTables(w);
+    return army == null || army === '' ? { tables: tablesFor(w, f) } : tableView(w, f, Number(army), colourOf);
+  }
+  editTable(token, body) { // { name, army, edit: { op, … } }
+    need(body && typeof body === 'object' && !Array.isArray(body), 'bad_request', 'a JSON object is required');
+    const { w, f, m } = this.#commander(body.name, token); sweepTables(w);
+    return editTable(w, f, m, Number(body.army), body.edit, colourOf);
   }
 
   owner(name, token) { const w = this.getWorld(), a = this.#account(name, token); need(a?.key, 'no_character', 'choose a character first'); this.#sync(w, a); return { w, a }; } // also while they are away
