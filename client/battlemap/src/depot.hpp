@@ -18,7 +18,7 @@ J look(const std::string& host, const std::string& port, const std::string& name
   if (t) { t->code = detail::str(d, "code"); t->error = detail::str(d, "error"); if (t->error.empty() || (r.status == 404 && t->code.empty())) t->error = r.error.empty() ? "the server said " + std::to_string(r.status) : r.error; } return nullptr;
 }
 void report(const std::string& host, const std::string& port, const std::string& name, const J& d, const std::string& dir) { // what the character owns, as last saved
-  const kenshi::Stock s = kenshi::SavedGame(dir, things(), others(d)).stock(); const auto a = tell(host, port, name, kenshi::stockJson(detail::integer(detail::at(d, "you"), "id"), s)); say("inventory: %lld cats, %d things%s%s", (long long)s.cats, int(s.goods.size()), a.ok() ? "" : ": ", a.error.c_str());
+  kenshi::SavedGame game(dir, things(), others(d)); const kenshi::Stock s = game.stock(); J o = kenshi::stockJson(detail::integer(detail::at(d, "you"), "id"), s); o["base"] = kenshi::baseJson(game.base()); o["at"] = kenshi::atJson(game.base()); const auto a = tell(host, port, name, o); say("inventory: %lld cats, %d things%s%s", (long long)s.cats, int(s.goods.size()), a.ok() ? "" : ": ", a.error.c_str());
 }
 
 // The saved game is about to be loaded: the moment to change it. Whatever goes wrong, the player gets in.
@@ -30,6 +30,12 @@ void handOver(const std::string& host, const std::string& port, const std::strin
     if (detail::str(detail::at(d, "you"), "save") != save) return;
     if (const std::string open = detail::str(detail::at(d, "you"), "moving"); !open.empty()) { h.adopt(open); h.mend(dir, ask); }
     else if (!detail::at(detail::at(d, "you"), "put").is_null() || !detail::at(detail::at(d, "you"), "take").is_null()) { if (h.apply(dir, things(), others(d), ask)) h.finish(ask); }
+    if (const J& sp = detail::at(detail::at(d, "you"), "spawn"); sp.is_object()) { // the nation the character joined: to its capital
+      const J &x = detail::at(sp, "x"), &y = detail::at(sp, "y"), &z = detail::at(sp, "z");
+      if (x.is_number() && y.is_number() && z.is_number()) { const auto files = kenshi::SavedGame(dir, things(), others(d)).moveTo(x.get<float>(), y.get<float>(), z.get<float>(), others(d)); for (const auto& [f, b] : files) kenshi::spill(kenshi::fs::path(dir) / f, b); say("spawn: moved to the capital (%d files)", int(files.size())); }
+      else say("spawn: nobody has stood in that capital yet; staying here");
+      ask(J{{"type", "spawned"}});
+    }
     report(host, port, name, d, dir);
   } catch (const std::exception& e) { say("handover: %s", e.what()); }
 }
@@ -95,4 +101,31 @@ void tradeStep(const std::string& host, const std::string& port, const std::stri
     now.icons = icons;
   }
   now.goods = goods; { std::lock_guard<std::mutex> l(g_lock); g_trade = std::move(now); g_tradeNo++; g_dirty = true; } g_wake.notify_one();
+}
+
+// ── the chat: what players say, in the game or on the map ──
+// Asked for every 3 seconds while the map is open, every 15 when not: the pill in the footer counts what is new.
+void chatStep(const std::string& host, const std::string& port, const std::string& player) {
+  static Clock::time_point at; static int seq = 0; static std::string for_; static Chat now;
+  const std::string name = plainName(player); if (name.empty()) return;
+  std::deque<std::string> says; { std::lock_guard<std::mutex> l(g_lock); says.swap(g_says); }
+  if (says.empty() && Clock::now() - at < std::chrono::seconds(g_open ? 3 : 15)) return;
+  at = Clock::now(); const std::string server = host + ":" + port + "/" + name, auth = "Authorization: Bearer " + keyFor(host + ":" + port) + "\r\n";
+  if (server != for_) { for_ = server; seq = 0; now = Chat(); }
+  std::string error, code; bool changed = false;
+  auto failed = [&](const Reply& r) { const J d = J::parse(r.body, nullptr, false); code = detail::str(d, "code"); error = detail::str(d, "error"); if (error.empty()) error = r.error.empty() ? "the server said " + std::to_string(r.status) : r.error; };
+  for (const std::string& t : says) { const std::string body = J{{"name", name}, {"text", t}}.dump(-1, ' ', false, J::error_handler_t::replace); const Reply r = http(host, port, "/v1/chat", auth, &body); if (r.status != 200) failed(r); }
+  for (int tries = 0; tries < 2; tries++) {
+    const Reply r = http(host, port, "/v1/chat?name=" + asQuery(name) + "&since=" + std::to_string(seq), auth); const J d = J::parse(r.body, nullptr, false);
+    if (r.status != 200 || !d.is_object()) { if (error.empty()) failed(r); break; }
+    const int top = int(detail::integer(d, "seq")); if (top < seq) { seq = 0; now.lines.clear(); changed = true; continue; } // the server started again: read it all
+    for (const J& q : detail::at(d, "lines")) { ChatLine l; l.seq = int(detail::integer(q, "seq")); if (l.seq <= seq) continue; l.name = detail::str(q, "name"); l.nation = detail::str(q, "nation"); l.text = detail::str(q, "text"); l.from = detail::str(q, "from"); l.nearby = detail::at(q, "near") == true; l.mine = detail::at(q, "mine") == true; seq = l.seq; now.lines.push_back(std::move(l)); changed = true; }
+    seq = std::max(seq, top); if (now.lines.size() > 100) now.lines.erase(now.lines.begin(), now.lines.end() - 100);
+    break;
+  }
+  if (!now.known && error.empty()) changed = true;
+  if (error.empty()) now.known = true;
+  if (error != now.error || code != now.code) changed = true;
+  now.error = error; now.code = code; if (!changed) return;
+  { std::lock_guard<std::mutex> l(g_lock); g_chat = now; g_chatNo++; g_dirty = true; } g_wake.notify_one();
 }

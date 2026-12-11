@@ -65,6 +65,7 @@ class GameBridge {
     json k = killerUid.empty() ? json::object() : json{{"uid", killerUid}}, v = victimUid.empty() ? json::object() : json{{"uid", victimUid}};
     std::lock_guard<std::mutex> l(m_); enqueue({{"t", "kill"}, {"killer", k}, {"victim", v}});
   }
+  void chat(const std::string& uid, const std::string& text) { std::lock_guard<std::mutex> l(m_); enqueue({{"t", "chat"}, {"uid", uid}, {"text", text}}); } // a line of the game's chat, for the F1 screen
   void crime(const std::string& uid, const std::string& offence) { std::lock_guard<std::mutex> l(m_); enqueue({{"t", "crime"}, {"uid", uid}, {"offence", offence}}); }
   // Sends any request; the answer (a "result" or "error") is handed to `cb` from drain(), on the caller's thread.
   void request(json msg, Reply cb) {

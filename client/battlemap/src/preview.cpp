@@ -44,7 +44,7 @@ int main(int argc, char** argv) {
 
   // joining the server
   ui.show(2); Game g; g.can = true; ui.setGame(g); save("8-offline"); Lobby l = parseLobby(R"({"season":{"n":1,"secondsLeft":5400000},"player":{"name":"Cao Cao","online":true},"character":2,"most":8,"characters":[
-    {"id":2,"name":"Cao Cao","save":"AoW-3fa2bc-2-Cao-Cao","faction":{"id":4,"name":"The Wei"},"rank":"ruler","title":"King","played":1},{"id":3,"name":"José Ñandú","save":"AoW-3fa2bc-3","faction":null},{"id":4,"name":"Bad","save":"..\\..\\x"},{"id":5,"name":"A very long name to see how it fits in the card, really long","save":"AoW-3fa2bc-5-A","faction":{"id":1,"name":"The Extraordinarily Long Confederation of the Southern Wastes"},"rank":"member"}]})");
+    {"id":2,"name":"Cao Cao","save":"AoW-3fa2bc-2-Cao-Cao","faction":{"id":4,"name":"The Wei"},"rank":"ruler","title":"King","played":1},{"id":3,"name":"José Ñandú","save":"AoW-3fa2bc-3","faction":null,"founding":{"ok":true,"buildings":4,"people":11,"players":2,"need":{"buildings":3,"people":10}}},{"id":4,"name":"Bad","save":"..\\..\\x"},{"id":5,"name":"A very long name to see how it fits in the card, really long","save":"AoW-3fa2bc-5-A","faction":{"id":1,"name":"The Extraordinarily Long Confederation of the Southern Wastes"},"rank":"member"}]})");
   if (l.characters.size() != 3) { std::printf("a hostile save name was accepted\n"); return 1; }
   l.characters[0].saved = true; ui.setLobby(l); save("9-characters"); if (!ui.canGoOn()) { std::printf("cannot go on with the last character\n"); return 1; } ui.seconds = 5; save("9b-going-on"); ui.seconds = 0; ui.draw(c);
   auto find = [&](int x0, int x1, int y0, int y1, auto want) { for (int y = y0; y < y1; y += 6) for (int x = x0; x < x1; x += 10) { const Action a = ui.press(x, y); if (want(a)) return true; } return false; };
@@ -52,7 +52,9 @@ int main(int argc, char** argv) {
   for (uint32_t ch : std::initializer_list<uint32_t>{'Z', 'h', 'a', 'o', ' ', 'Y', 'u', 0xF1, 'n', 'x', 0x1F600, '<'}) ui.type(ch);
   ui.key(Key::Back); ui.key(Key::Fit); save("10-name"); if (ui.key(Key::Enter) != Action::None) return 1; save("11-nations"); ui.setWorld(first);
   if (!find(W * 7 / 10, W, 180, H - 100, [&](Action a) { return ui.typing() || a == Action::Play; }) || ui.order.find("\"none\"") == std::string::npos) { std::printf("no way to start alone: %s\n", ui.order.c_str()); return 1; }
-  std::printf("order: %s\n", ui.order.c_str()); l.code = "name_taken"; l.error = "taken"; ui.setLobby(l); save("12-refused"); l.error.clear();
+  std::printf("order: %s\n", ui.order.c_str()); l.code = "name_taken"; l.error = "taken"; ui.setLobby(l); save("12-refused"); l.error.clear(); l.code.clear(); ui.setLobby(l); ui.pickCharacter(3); save("15-founding");
+  if (!find(W * 7 / 10, W, H / 2, H - 40, [&](Action a) { return a == Action::Play; }) || ui.order.find("\"banner\"") == std::string::npos || ui.order.find("\"found\"") == std::string::npos) { std::printf("no way to found a nation under a banner: %s\n", ui.order.c_str()); return 1; }
+  std::printf("found: %s\n", ui.order.c_str()); l.characters[1].founding.ok = false; l.characters[1].founding.people = 6; l.characters[1].founding.players = 0; ui.setLobby(l); save("16-founding-not-yet"); ui.setLobby(l);
   g.stuck = true; g.start = "NEW GAME  >  Multiplayer"; ui.setGame(g); save("13-manual"); g.stuck = false; g.menu = false; g.character = "Zhao Yuñn"; g.savedAgo = 200; ui.setGame(g); save("14-playing"); g.menu = true; ui.setGame(g); ui.setLobby(l); ui.show(0);
 
   // commanding armies and governing
@@ -66,7 +68,7 @@ int main(int argc, char** argv) {
     // every button of both tabs, pressed on every sub-page, and the first answer of every dialog
     ui.show(REALM); ui.draw(c); const char* page[] = {"30-court", "31-edicts", "32-treasury", "33-colonies", "34-abroad"}; for (int i = 0; i < 5; i++) { ui.page(i); save(page[i]); }
     int shots = 0; for (int i = 0; i < 10; i++) { // pages 0-4: an army, one unit, two units, all armies, nothing chosen; then the pages of the government, with and without a person
-      auto page_ = [&] { ui.show(i < 5 ? COMMAND : REALM); if (i < 5) { ui.draw(c); if (i < 4) ui.key(Key(int(Key::Digit))); if (i == 1 || i == 2) ui.unit(i); if (i == 3) ui.all(); } else ui.page(i - 5); ui.draw(c); };
+      auto page_ = [&] { ui.unfocus(); ui.show(i < 5 ? COMMAND : REALM); if (i < 5) { ui.draw(c); if (i < 4) ui.key(Key(int(Key::Digit))); if (i == 1 || i == 2) ui.unit(i); if (i == 3) ui.all(); } else ui.page(i - 5); ui.draw(c); };
       for (int who = 0; who < (i == 5 ? std::min(16, int(realm.data["people"].size())) + 1 : 1); who++) { page_(); if (i == 5) ui.about(who ? detail::integer(realm.data["people"][size_t(who - 1)], "id") : -1); ui.draw(c); if (i == 5 && who == 4) save("35-person"); if (i == 1) save("26-unit"); if (i == 3) save("27-all");
         const auto spots = ui.areas(); for (size_t k = who > 1 ? spots.size() - std::min<size_t>(spots.size(), 12) : 0; k < spots.size(); k++) {
           page_(); if (i == 5) { ui.about(who ? detail::integer(realm.data["people"][size_t(who - 1)], "id") : -1); ui.draw(c); } Action a = ui.press(spots[k].first, spots[k].second); ui.release();
@@ -78,7 +80,7 @@ int main(int argc, char** argv) {
       Realm q = realm; q.reply = 0; q.data["you"]["may"] = J::array({"serve_unit"}); for (J& a : q.data["armies"]) a["yours"] = false;
       J& a = q.data["armies"][0]; if (!a["units"].empty()) { a["units"][0]["men"] = J::array(); a["units"][0]["men"].push_back({{"id", 1}, {"name", "Dian Wei"}}); } q.data["you"]["post"] = {{"as", "soldier"}, {"army", a["id"]}}; std::set<std::string> can;
       for (int pass = 0; pass < 2; pass++) {
-        auto page_ = [&] { ui.setRealm(q); ui.show(COMMAND); ui.draw(c); ui.key(Key(int(Key::Digit))); if (pass) ui.unit(1); ui.draw(c); }; page_(); if (pass) save("28-soldier"); const auto spots = ui.areas();
+        auto page_ = [&] { ui.unfocus(); ui.setRealm(q); ui.show(COMMAND); ui.draw(c); ui.key(Key(int(Key::Digit))); if (pass) ui.unit(1); ui.draw(c); }; page_(); if (pass) save("28-soldier"); const auto spots = ui.areas();
         for (const auto& s : spots) { page_(); if (ui.press(s.first, s.second) == Action::Order) for (const std::string& o : ui.orders) { const J j = J::parse(o); can.insert(detail::str(j, "type") + (j.contains("on") ? " off" : j.contains("unit") ? " unit" : " army")); } ui.release(); }
       }
       if (can != std::set<std::string>{"serve_unit off", "serve_unit unit", "serve_unit army"}) { std::printf("a soldier's buttons are wrong:"); for (const std::string& s : can) std::printf(" [%s]", s.c_str()); std::printf("\n"); return 1; }
@@ -91,8 +93,20 @@ int main(int argc, char** argv) {
   const std::string tt = argc > 8 ? [&] { std::ifstream f(argv[8], std::ios::binary); return std::string((std::istreambuf_iterator<char>(f)), {}); }() : "";
   if (!tt.empty()) {
     trade.known = true; trade.data = J::parse(tt); trade.goods = std::make_shared<const J>(trade.data["allGoods"]); if (trade.data["icons"].is_object()) { auto m = std::make_shared<std::map<std::string, std::string>>(); for (const auto& [k, v] : trade.data["icons"].items()) if (v.is_string()) (*m)[k] = v.get<std::string>(); trade.icons = m; } ui.setWorld(first); ui.setTrade(trade); Game p = g; p.can = true; p.menu = false; p.character = "Cao Cao"; ui.setGame(p); const char* page[] = {"52-goods", "53-offers", "54-road", "55-routes", "60-keeper"}; for (int i = 0; i < 5; i++) { ui.tradePage(i); save(page[i]); }
-    { ui.tradePage(4); ui.draw(c); for (char q : std::string("donde esta mi hiver?")) ui.type(uint32_t(q)); const Action a = ui.key(Key::Enter); if (a != Action::Trade || ui.orders.size() != 1 || detail::str(J::parse(ui.orders[0]), "type") != "talk" || detail::str(J::parse(ui.orders[0]), "text") != "donde esta mi hiver?") { std::printf("talking does not send\n"); return 1; }
+    { ui.unfocus(); ui.tradePage(4); ui.draw(c); for (char q : std::string("donde esta mi hiver?")) ui.type(uint32_t(q)); const Action a = ui.key(Key::Enter); if (a != Action::Trade || ui.orders.size() != 1 || detail::str(J::parse(ui.orders[0]), "type") != "talk" || detail::str(J::parse(ui.orders[0]), "text") != "donde esta mi hiver?") { std::printf("talking does not send\n"); return 1; }
       Trade said = trade; said.reply = trade.reply + 1; said.ok = true; said.code = "talk"; said.answer = ui.t.es ? "Ember 42 va hacia Rookdown, cerca de Stack: llega en 1 h 20 min y vuelve en 2 h 50 min." : "Ember 42 is on the way to Rookdown, near Stack: there in 1 h 20 min, back in 2 h 50 min."; ui.setTrade(said); ui.clockAt = 1.45; save("61-keeper-talks"); ui.clockAt = 1.3; trade.reply = said.reply; ui.setTrade(trade); }
+    { // the chat: new lines in the footer, Enter to talk, Esc to leave it without closing the map
+      ui.unfocus(); ui.show(MAP); auto line = [](int n, const char* who, const char* nation, const char* text, bool near, bool mine) { ChatLine l; l.seq = n; l.name = who; l.nation = nation; l.text = text; l.nearby = near; l.mine = mine; return l; };
+      Chat ch; ch.known = true; ch.lines = {line(1, "Liu Bei", "Pale Vanguard", "¿Alguien vende hierro en Stack?", false, false), line(2, "Cao Cao", "Iron Marauders", "Paz con los Hounds hasta el día 940.", false, true)}; ui.setChat(ch);
+      ch.lines.push_back(line(3, "Sun Ce", "", "Voy hacia allí con tres hivers y un toro de carga, esperadme en la puerta del norte antes de que caiga la noche", true, false)); ch.lines.push_back(line(4, "Zhou Yu", "Hungry Talons of Longfield", "Te veo en la colina: no dispares", true, false)); ui.setChat(ch); save("70-chat-new");
+      if (ui.key(Key::Enter) != Action::None || !ui.typing()) { std::printf("Enter does not open the chat\n"); return 1; } for (char q : std::string("hola a todos")) ui.type(uint32_t(q)); save("71-chat-open");
+      if (ui.key(Key::Enter) != Action::Chat || ui.sayings.size() != 1 || ui.sayings[0] != "hola a todos") { std::printf("the chat does not send\n"); return 1; } ui.sayings.clear();
+      ui.key(Key::Enter); if (ui.key(Key::Escape) != Action::None || ui.typing()) { std::printf("Esc closes the map instead of leaving the chat\n"); return 1; }
+      ch.error = "connect to the game server first"; ch.code = "offline"; ui.setChat(ch); ui.key(Key::Enter); save("72-chat-offline"); ui.key(Key::Escape); ui.setChat(Chat()); std::printf("chat: Enter opens, Enter says, Esc leaves\n");
+      Servers sv; sv.rows = {"100.96.56.109:27800", "127.0.0.1:27800", "aow.example.net:27800"}; sv.now = "100.96.56.109:27800"; sv.name = "Cao"; ui.setServers(sv); ui.show(PLAY); save("73-server-strip");
+      ui.changeServer(true); save("74-servers"); int joined = -1; for (const auto& p : ui.areas()) { ui.show(PLAY); ui.changeServer(true); ui.draw(c); if (ui.press(p.first, p.second) == Action::Join) { joined = ui.joinRow; break; } ui.release(); } ui.release();
+      if (joined != 0) { std::printf("joining a server does not work (%d)\n", joined); return 1; } ui.changeServer(false); std::printf("servers: the first Join gives row 1\n");
+    }
     ui.show(MAP); ui.key(Key::Fit); save("56-couriers"); std::set<std::string> did; int shots = 0; auto take_ = [&](Action a) { if (a == Action::Trade) for (const std::string& o : ui.orders) did.insert(detail::str(J::parse(o), "type")); if (a == Action::Handover) did.insert("(now)"); };
     for (int round = 0; round < 3; round++) for (int i = 0; i < 5; i++) { ui.show(TRADE); ui.tradePage(i); ui.draw(c); const size_t n = ui.areas().size(); for (size_t k = 0; k < n + 8; k++) { // what one press builds up the next one finds
       ui.show(TRADE); ui.tradePage(i); ui.draw(c); const auto spots = ui.areas(); if (k >= spots.size()) break; Action a = ui.press(spots[k].first, spots[k].second); ui.release();

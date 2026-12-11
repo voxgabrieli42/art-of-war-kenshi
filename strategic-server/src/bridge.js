@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { addPlayerFaction, breakaway, NEWCOMER_DAYS, newcomer, issueOrder, setPlayerOnline, commitCrime, rulerOf, seasonOf, lordOf, atWar, OFFENCES } from './sim.js';
+import { KIT } from './battle.js';
 
 export const PROTOCOL = 1;
 export const MAX_LINE = 64 * 1024;
@@ -14,6 +15,8 @@ const BUFFER_SIZE = 5000;
 export const HIDDEN = new Set(['intrigue', 'presence', 'edict']); // secrets stay on the strategic side (fog of war); an edict is known abroad when a messenger takes it there
 // A CANDIDATE for the world bounds in Kenshi units, from one community report (a Steam post puts the map corner at
 // -147456,-147456, units of 1/10 m): UNVERIFIED. It stays flagged uncalibrated until measured with tools/calibrate-map.js.
+const CHAT_KEPT = 200, CHAT_SIGHT = 3000; // sight: about as far as the camera shows other people in Kenshi
+export const chatText = (v) => { if (typeof v !== 'string') return null; const t = v.replace(/[\x00-\x1f\x7f]/g, ' ').trim(); return t && [...t].length <= 200 ? t : null; };
 export const DEFAULT_MAP = { minX: -147456, maxX: 147456, minZ: -147456, maxZ: 147456, calibrated: false };
 
 // Validates four bounds in Kenshi units and marks them calibrated. Throws a readable error otherwise.
@@ -83,7 +86,8 @@ export const cleanOrder = (o) => {
   for (const k of ['type', 'job', 'rank', 'offence', 'punishment', 'building', 'kind', 'office', 'edict', 'proposal', 'means', 'movement', 'method', 'order', 'role', 'as']) if (typeof o[k] === 'string') out[k] = o[k].slice(0, 40);
   for (const k of ['name', 'text']) if (typeof o[k] === 'string') out[k] = cleanName(o[k], k === 'text' ? 160 : 40); // other players read these
   for (const k of ['member', 'site', 'from', 'to', 'amount', 'days', 'army', 'general', 'faction', 'unit', 'with', 'band', 'id', 'target', 'war', 'cities', 'politics']) if (isNum(o[k])) out[k] = o[k];
-  for (const k of ['on', 'force']) if (typeof o[k] === 'boolean') out[k] = o[k];
+  for (const k of ['on', 'force', 'levy']) if (typeof o[k] === 'boolean') out[k] = o[k];
+  if (o.kit && typeof o.kit === 'object' && !Array.isArray(o.kit)) { out.kit = {}; for (const [k, v] of Object.entries(o.kit).slice(0, 10)) if (Object.hasOwn(KIT, k) && (isNum(v) || typeof v === 'boolean')) out.kit[k] = v; } // only known equipment; amounts are checked by battle.js
   return out;
 };
 
@@ -97,7 +101,7 @@ export function markEveryoneOffline(w) {
 export class Bridge {
   constructor({ getWorld, key, map = DEFAULT_MAP, now = Date.now, maxSessions = 4 }) {
     this.getWorld = getWorld; this.key = key; this.map = map; this.now = now; this.maxSessions = maxSessions;
-    this.sessions = new Set(); this.buffer = []; this.seq = 0; this.failures = new Map();
+    this.sessions = new Set(); this.buffer = []; this.seq = 0; this.failures = new Map(); this.chats = []; this.chatSeq = 0; // chats: the last lines said, in the game or on the F1 screen
     this.lastWorld = null;
     this.seen = []; this.seenAt = 0; // a ring of recent player positions, for map calibration
     this.epoch = crypto.randomBytes(8).toString('hex'); // names this numbering of messages; it changes on restart or when the world is replaced
@@ -227,6 +231,10 @@ export class Bridge {
         return out;
       },
 
+      chat: (s, m, w) => { // somebody said something in the game's own chat
+        const a = this.#mine(w, s, m.uid), text = chatText(m.text); need(text, 'bad_text', 'say something, in one line of at most 200 letters'); this.#heard(w, a, text, 'game'); return {};
+      },
+
       crime: (s, m, w) => {
         const a = this.#mine(w, s, m.uid);
         need(typeof m.offence === 'string' && m.offence in OFFENCES, 'bad_offence', `offence must be one of ${Object.keys(OFFENCES).join(', ')}`);
@@ -275,14 +283,14 @@ export class Bridge {
   }
   order(w, a, o) { const { f, m } = this.seat(w, a); return issueOrder(w, f.id, { ...cleanOrder(o), actor: m.id }); }
   #heroOf(a) { return a.characters?.find((c) => c.id === a.character)?.name ?? a.name; }
-  found(w, a, { name: wanted, ruler, at }) {
+  found(w, a, { name: wanted, ruler, at, banner = null }) {
     need(a.faction == null, 'already_member', 'leave your faction first');
     const name = cleanName(wanted, 40) || `${ruler}'s Banner`;
     need(!w.usedNames.has(name), 'name_taken', 'that faction name is taken');
     const m = this.map, site = this.#nearestFree(w, at.x, at.z) ?? breakaway(w, ((at.x - m.minX) / (m.maxX - m.minX)) * w.size, ((at.z - m.minZ) / (m.maxZ - m.minZ)) * w.size);
     need(site, 'no_land', 'there is no land left to settle');
     const f = addPlayerFaction(w, { siteId: site.id, name, ruler });
-    a.faction = f.id; a.member = rulerOf(f).id; a.site = site.id; f.online = true; f.protectedUntil = w.tick + NEWCOMER_DAYS;
+    a.faction = f.id; a.member = rulerOf(f).id; a.site = site.id; f.online = true; f.protectedUntil = w.tick + NEWCOMER_DAYS; f.banner = banner;
   }
   enlist(w, a, faction, name) {
     need(a.faction == null, 'already_member', 'leave your faction first');
@@ -362,6 +370,23 @@ export class Bridge {
       wars: [...w.wars.values()].map((x) => [x.a, x.b]), alliances: [...w.alliances].map((k) => k.split('-').map(Number)),
       vassals: [...w.vassals.entries()].map(([vassal, v]) => ({ vassal, lord: v.lord })),
     };
+  }
+
+  // ── chat ──
+  #heard(w, a, text, from) {
+    const f = a.faction != null ? w.factions.get(a.faction) : null, line = { seq: ++this.chatSeq, time: this.now(), name: this.#heroOf(a), nation: f?.name ?? null, text, from, uid: a.uid, at: a.online && a.pos ? { x: a.pos.x, z: a.pos.z } : null };
+    this.chats.push(line); if (this.chats.length > CHAT_KEPT) this.chats.shift(); return line;
+  }
+  // Said on the F1 screen: kept here, and every game server shows it in the game's chat as said by that player.
+  say(w, a, text) {
+    need(a?.online, 'offline', 'connect to the game server first'); const t = chatText(text); need(t, 'bad_text', 'say something, in one line of at most 200 letters');
+    const now = this.now(), said = (a.said ?? []).filter((x) => now - x < 10000); need(said.length < 5, 'rate_limited', 'not so fast'); said.push(now); a.said = said;
+    const line = this.#heard(w, a, t, 'screen'); for (const s of this.sessions) if (s.authed) this.#direct(s, { t: 'chat', uid: a.uid, name: line.name, text: t }); return line; // not in the buffer: an old line is never said again
+  }
+  // What a reader sees: near, when both stood in the world within sight of each other as it was said.
+  chatSince(seq = 0, reader = null) {
+    const me = reader?.online && reader.pos ? reader.pos : null;
+    return this.chats.filter((l) => l.seq > seq).map(({ uid, at, ...l }) => ({ ...l, mine: !!reader && uid === reader.uid, near: !!(me && at && uid !== reader.uid && Math.hypot(at.x - me.x, at.z - me.z) <= CHAT_SIGHT) }));
   }
 
   // ── downlink: derive what changed in the world and broadcast it ──

@@ -31,7 +31,7 @@ const CATEGORY = {
   spy: 'intrigue', spy_caught: 'intrigue',
   presence: 'presence',
   tribute: 'diplomacy', vassal: 'diplomacy',
-  army_raised: 'war', army_arrived: 'war', army_battle: 'war', army_routed: 'war',
+  army_raised: 'war', army_arrived: 'war', army_battle: 'war', army_routed: 'war', parley: 'war', duel: 'war', terms_broken: 'war', war_cry: 'war', fright: 'war', battle_end: 'war',
   law_decree: 'law', trial: 'law', rumour: 'law', expelled: 'law',
   empire: 'court', empire_fell: 'upheaval', dynasty: 'upheaval', office: 'court', scandal: 'court', abduction: 'court', plot_found: 'court', command: 'war', defection: 'war',
   edict: 'edict', edict_abroad: 'diplomacy', envoy: 'diplomacy', gift: 'diplomacy', enlisted: 'growth', agro_colony: 'growth', // an edict is known abroad only when a messenger takes it there

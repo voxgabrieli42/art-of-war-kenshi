@@ -311,6 +311,8 @@ export const TRADING = {
 export function reportStock(w, me, o) {
   need(whole(o.cats ?? 0, 0, 2e9) && Array.isArray(o.goods) && o.goods.length <= 1500, 'bad_request', 'cats and goods are needed'); const p = purseOf(w, me), goods = [];
   for (const x of o.goods) { const g = cleanGood(x); if (!g) continue; const where = text(x.where ?? '', 60) ?? '', have = goods.find((y) => y.key === g.key && y.where === where && y.worn === (x.worn === true)); if (have) have.n += g.n; else goods.push({ ...g, where, store: x.store === true, worn: x.worn === true }); }
-  p.carried = { cats: o.cats ?? 0, goods, day: w.tick }; return { kinds: goods.length };
+  p.carried = { cats: o.cats ?? 0, goods, day: w.tick };
+  const b = o.base; if (b && typeof b === 'object' && whole(b.buildings, 0, 1e5) && whole(b.members, 0, 1e5) && whole(b.everyone ?? 0, 0, 1e5) && Number.isFinite(b.x) && Number.isFinite(b.z) && Math.abs(b.x) < 1e7 && Math.abs(b.z) < 1e7) p.base = { buildings: b.buildings, members: b.members, everyone: b.everyone ?? 0, x: Math.round(b.x), y: Number.isFinite(b.y) && Math.abs(b.y) < 1e6 ? Math.round(b.y) : null, z: Math.round(b.z), day: w.tick }; // the player's own town, as last saved
+  return { kinds: goods.length };
 }
 export const worth = (w, p) => { const c = p.carried, on = (f) => Math.round((c?.goods ?? []).filter(f).reduce((a, g) => a + g.n * priceOf(w, g.sid), 0)); return { cats: (c?.cats ?? 0) + p.cats, carriedCats: c?.cats ?? null, depotCats: p.cats, carried: on((g) => !g.store), stored: on((g) => g.store), depot: valueOf(w, { cats: 0, goods: p.goods }) }; };

@@ -7,7 +7,8 @@ import { sitesOf, popOf, rankOf, allied } from './sim.js';
 import { hopCost, armiesOf, seasonOf } from './armies.js';
 import { rulerOf, titleOf } from './hierarchy.js';
 import { sizeOf } from './units.js';
-import { BridgeError, HIDDEN } from './bridge.js'; // the same fog of war as the bridge
+import { BridgeError, HIDDEN } from './bridge.js';
+import { battlesShown } from './battle.js'; // the same fog of war as the bridge
 
 const ROWS = ['North', 'Central', 'South'], COLS = ['West', '', 'East'];
 export const REGIONS = ROWS.flatMap((r) => COLS.map((c) => {
@@ -39,7 +40,7 @@ export function factionStatus(w) {
     const vassals = [...w.vassals.entries()].filter(([, v]) => v.lord === f.id).map(([id]) => id), lord = w.vassals.get(f.id)?.lord ?? null;
     const garrison = sites.reduce((a, s) => a + s.garrison, 0), field = armies.reduce((a, x) => a + x.troops, 0);
     return {
-      id: f.id, name: f.name, colour: colourOf(f.id), kind: f.kind, rank: rankOf(sites.length),
+      id: f.id, name: f.name, colour: colourOf(f.id), banner: f.banner ?? null, kind: f.kind, rank: rankOf(sites.length),
       ruler: { title: titleOf(f, sites.length), name: ruler ? ruler.name : null },
       places: sites.length, cities: sites.filter((s) => s.tier === 4).length, towns: sites.filter((s) => s.tier === 3).length,
       occupation: Number((100 * sites.length / w.sites.length).toFixed(1)), regions,
@@ -96,6 +97,7 @@ export function mapDocument(w, { map = null, speed = null, events = 300 } = {}) 
     game: map ? { minX: map.minX, maxX: map.maxX, minZ: map.minZ, maxZ: map.maxZ } : null, regions: REGIONS,
     sites: w.sites.map((s) => ({ id: s.id, name: s.name, x: Number(s.x.toFixed(1)), y: Number(s.y.toFixed(1)), owner: s.owner, tier: s.tier, terrain: s.terrain, garrison: Math.round(s.garrison), region: regionOf(w, s) })),
     factions: factionStatus(w), assets: assets(w),
+    battles: battlesShown(w), // a battle is seen by all: its armies, its dead and its fallen
     wars: [...w.wars.values()].map((x) => ({ a: x.a, b: x.b, since: x.start, civil: !!x.civil })), alliances: [...w.alliances].map((k) => k.split('-').map(Number)),
     events: visibleEvents(w).slice(-events).map((e) => publicEvent(w, e)).reverse(),
     players: [...(w.accounts?.values() ?? [])].map((a) => ({ name: a.name, online: !!a.online, faction: a.faction ?? null })), // never where they are
@@ -161,7 +163,7 @@ export function startMapServer({ getWorld, getOptions = () => ({}), players = nu
     };
     const token = /^Bearer ([0-9a-f]{64})$/.exec(req.headers.authorization ?? '')?.[1];
     const trades = caravan && req.url === '/v1/trade';
-    if (players && req.method === 'POST' && (req.url === '/v1/play' || req.url === '/v1/order' || trades)) { // the only requests that change anything: a player picks a character and a nation, gives an order, or trades
+    if (players && req.method === 'POST' && (req.url === '/v1/play' || req.url === '/v1/order' || req.url === '/v1/chat' || trades)) { // the only requests that change anything: a player picks a character and a nation, gives an order, or trades
       const parts = [], most = trades ? 1 << 20 : 4096; let size = 0; // the list of everything a character owns is long
       req.on('data', (d) => { size += d.length; if (size <= most) parts.push(d); });
       req.on('end', () => {
@@ -169,6 +171,7 @@ export function startMapServer({ getWorld, getOptions = () => ({}), players = nu
           if (size > most) throw new BadRequest('too long');
           let body; try { body = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { throw new BadRequest('bad JSON'); }
           if (trades) return send(res, 200, caravan.act(token, body), limit); // nothing of it is on the public map
+          if (req.url === '/v1/chat') return send(res, 200, players.say(token, body), limit);
           send(res, 200, req.url === '/v1/play' ? players.play(token, body) : players.order(token, body), limit); cache = { world: null, body: '' };
         } catch (e) { refuse(e); }
       });
@@ -178,6 +181,7 @@ export function startMapServer({ getWorld, getOptions = () => ({}), players = nu
     try {
       const url = new URL(req.url, 'http://map');
       if (players && url.pathname === '/v1/me') return send(res, 200, players.me(url.searchParams.get('name'), token), limit);
+      if (players && url.pathname === '/v1/chat') return send(res, 200, players.chat(url.searchParams.get('name'), token, url.searchParams.get('since')), limit);
       if (players && url.pathname === '/v1/realm') return send(res, 200, players.realm(url.searchParams.get('name'), token), limit);
       if (caravan && url.pathname === '/v1/trade') return send(res, 200, caravan.view(url.searchParams.get('name'), token), limit);
       if (caravan && url.pathname === '/v1/goods') return send(res, 200, caravan.goods(url.searchParams.get('name'), token), limit);

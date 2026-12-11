@@ -16,6 +16,8 @@ inline J goodJson(const Good& g) { return {{"sid", g.sid}, {"material", g.materi
 inline Good goodFrom(const J& j) { return {j.at("sid").get<std::string>(), j.value("material", ""), j.value("company", ""), j.value("color", ""), j.value("uniform", ""), j.value("level", 0), j.value("fn", 0), j.at("n").get<int>(), decimals(j.value("quality", 1.0)), decimals(j.value("charges", 1.0))}; }
 inline J bagJson(int cats, const std::vector<Good>& l) { J a = J::array(); for (const Good& g : l) a.push_back(goodJson(g)); return {{"cats", cats}, {"goods", a}}; }
 inline J stockJson(int character, const Stock& s) { J a = J::array(); for (const Held& h : s.goods) if (a.size() < 1500) { J g = goodJson(h.good); g["where"] = h.where.substr(0, 60); g["store"] = h.store; g["worn"] = h.worn; a.push_back(g); } return {{"type", "stock"}, {"character", character}, {"cats", s.cats}, {"goods", a}}; }
+inline J baseJson(const Base& b) { const auto f = [](float v) { return std::isfinite(v) ? v : 0.f; }; return {{"buildings", b.buildings}, {"members", b.members}, {"everyone", b.everyone}, {"x", f(b.x)}, {"y", f(b.y)}, {"z", f(b.z)}}; }
+inline J atJson(const Base& b) { if (!b.placed) return nullptr; return {{"x", b.at[0]}, {"y", b.at[1]}, {"z", b.at[2]}}; }
 
 // Names, prices and sizes of everything, as this player's game has them: the game, its updates, and the mods in the order they are loaded.
 inline Catalogue gameData(const fs::path& game, const std::function<void(const std::string&)>& note) {

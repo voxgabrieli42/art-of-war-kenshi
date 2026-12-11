@@ -10,12 +10,13 @@
 #include <vector>
 #include <nlohmann/json.hpp>
 #include "canvas.hpp"
+#include "banner.hpp"
 
 namespace aow {
 
 struct Site { std::string name; float x = 0, y = 0; int owner = -1, tier = 0, garrison = 0, region = 0; };
 struct Faction {
-  int id = -1; std::string name, title, ruler, rank, kind; Colour colour;
+  int id = -1; std::string name, title, ruler, rank, kind; Colour colour; Banner banner; // banner: only nations founded by players have one
   int places = 0, cities = 0, towns = 0, armies = 0, troops = 0, population = 0, routes = 0, influence = 0, cohesion = 0, score = 0, lord = -1, capital = -1;
   double cats = 0; float occupation = 0; bool open = false; std::vector<int> regions, allies, wars, vassals; int power[5] = {}; // military, territory, economy, diplomacy, trade
 };
@@ -57,7 +58,7 @@ inline World parseWorld(const std::string& text) {
   }
   if (at(d, "factions").is_array()) for (const J& f : at(d, "factions")) {
     Faction o; o.id = integer(f, "id", -1); if (o.id < 0 || w.index.count(o.id)) continue;
-    o.name = str(f, "name"); o.rank = str(f, "rank"); o.kind = str(f, "kind"); o.title = str(at(f, "ruler"), "title"); o.ruler = str(at(f, "ruler"), "name");
+    o.name = str(f, "name"); o.rank = str(f, "rank"); o.kind = str(f, "kind"); o.title = str(at(f, "ruler"), "title"); o.ruler = str(at(f, "ruler"), "name"); o.banner = bannerOf(at(f, "banner"));
     const std::string c = str(f, "colour"); uint32_t v = 0x888888; if (c.size() == 7 && c[0] == '#' && c.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string::npos) v = uint32_t(std::stoul(c.substr(1), nullptr, 16)); o.colour = rgb(v);
     o.places = integer(f, "places"); o.cities = integer(f, "cities"); o.towns = integer(f, "towns"); o.armies = integer(f, "armies"); o.troops = integer(f, "troops"); o.population = integer(f, "population"); o.routes = integer(f, "routes");
     o.influence = integer(f, "influence"); o.cohesion = integer(f, "cohesion"); o.score = integer(f, "score"); o.lord = integer(f, "lord", -1); o.capital = integer(f, "capital", -1); o.cats = num(f, "cats"); o.occupation = float(num(f, "occupation")); o.open = at(f, "open") == true;
@@ -85,7 +86,8 @@ inline World parseWorld(const std::string& text) {
 }
 
 // ── joining: what /v1/me says about the player, and what the plugin knows about the game ──
-struct Character { int id = -1; std::string name, save, faction, rank, title; double played = 0; bool saved = false; }; // saved: this computer has the game
+struct Founding { bool known = false, ok = false; int buildings = 0, people = 0, players = 0, needBuildings = 3, needPeople = 10; }; // whether the character's own town in Kenshi is enough for a nation
+struct Character { int id = -1; std::string name, save, faction, rank, title; double played = 0; bool saved = false; Founding founding; }; // saved: this computer has the game
 struct Friend { std::string name, role; float x = 0, y = 0; }; // another player of the same nation
 struct You { // the character being played, as the server sees it
   bool known = false, placed = false, jailed = false; std::string name, nation, role, noble, house, post, unit, unitType, site, region, ground, relation; int faction = -1; float x = 0, y = 0; std::vector<Friend> friends; // post: general, leader, soldier or nothing; ground: whose land it is
@@ -101,6 +103,7 @@ struct Game { bool can = false, menu = true, editing = false, entering = false, 
 inline bool plainSave(const std::string& s) { return s.size() >= 5 && s.size() <= 60 && s.compare(0, 4, "AoW-") == 0 && s.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-") == std::string::npos; }
 inline Character parseCharacter(const detail::J& c) {
   using namespace detail; Character o; o.id = integer(c, "id", -1); o.name = str(c, "name"); o.save = str(c, "save"); o.faction = str(at(c, "faction"), "name"); o.rank = str(c, "rank"); o.title = str(c, "title"); o.played = num(c, "played"); if (!plainSave(o.save)) o.id = -1;
+  if (const J& f = at(c, "founding"); f.is_object()) { Founding& q = o.founding; q.known = true; q.ok = at(f, "ok") == true; q.buildings = integer(f, "buildings"); q.people = integer(f, "people"); q.players = integer(f, "players"); q.needBuildings = integer(at(f, "need"), "buildings", 3); q.needPeople = integer(at(f, "need"), "people", 10); }
   return o;
 }
 inline Lobby parseLobby(const std::string& text) {

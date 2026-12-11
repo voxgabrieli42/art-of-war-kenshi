@@ -118,8 +118,8 @@ class RealmUi : public MapUi {
     for (int i = std::max(0, at / std::max(1, rh)); i < count && r.y + i * rh - at < r.y + r.h; i++) draw(i, {r.x, r.y + i * rh - at, r.w - (most ? u(10) : 0), rh - u(6)});
     scrollbar(c, r, at, most); c.clipAll(); bounds = was;
   }
-  void card(Canvas& c, Rect r, bool sel) { c.round(r, float(u(8)), rgb(sel ? 0x2B3F4A : over(r) ? 0x232E39 : CARD)); if (sel) c.outline(r, float(u(8)), rgb(GREEN), 1.6f * s); }
-  bool small(Canvas& c, Rect r, const std::string& text, bool on, std::function<Action()> f) { c.round(r, float(u(6)), rgb(on ? GREEN : over(r) ? 0x3A4C5F : 0x2B3947)); c.textMid(r, c.ellipsis(text, u(12), r.w - u(8), true), u(12), rgb(on ? BG : TEXT), true); hit(r, std::move(f)); return over(r); }
+  void card(Canvas& c, Rect r, bool sel) { c.round(r, float(u(8)), rgb(sel ? 0x52201B : over(r) ? 0x361A17 : CARD)); if (sel) c.outline(r, float(u(8)), rgb(GREEN), 1.6f * s); }
+  bool small(Canvas& c, Rect r, const std::string& text, bool on, std::function<Action()> f) { c.round(r, float(u(6)), rgb(on ? GREEN : over(r) ? 0x63261F : 0x4A1D19)); c.textMid(r, c.ellipsis(text, u(12), r.w - u(8), true), u(12), rgb(on ? BG : TEXT), true); hit(r, std::move(f)); return over(r); }
   struct Do { std::string text; std::function<Action()> f; bool main = false; };
   int buttons(Canvas& c, Rect r, const std::vector<Do>& l, int cols) { const int g = u(6), h = u(30), w = (r.w - (cols - 1) * g) / cols; for (size_t i = 0; i < l.size(); i++) small(c, {r.x + int(i) % cols * (w + g), r.y + int(i) / cols * (h + g), w, h}, l[i].text, l[i].main, l[i].f); return (int(l.size()) + cols - 1) / cols * (h + g); }
   void head(Canvas& c, int x, int y, const std::string& text) { c.text(x, y, text, u(11), rgb(DIM), true); }
@@ -138,7 +138,7 @@ class RealmUi : public MapUi {
     if (ask.empty()) return;
     covered = false; hits.clear(); panes.clear(); bounds = {0, 0, W, H}; hit(bounds, [this] { cancel(); return Action::None; }); c.fill({0, 0, W, H}, rgb(0x05080B, 0.72f));
     const int rh = u(52), w = std::min(u(560), W - u(40)), n = int(now.options.size()), lines = int(c.wrap(now.title, u(18), w - u(40), 2, true).size()), top = u(22) + lines * u(26); const Rect p{(W - w) / 2, 0, w, std::min(H - u(80), top + (now.text ? u(60) : std::max(1, n) * rh) + u(70))}; Rect q = p; q.y = (H - p.h) / 2;
-    c.round(q, float(u(12)), rgb(PANEL)); c.outline(q, float(u(12)), rgb(0x41505F)); hit(q, nullptr); para(c, q.x + u(20), q.y + u(16), w - u(40), now.title, TEXT, 18, 2); const Rect body{q.x + u(14), q.y + top, w - u(28), q.h - top - u(60)};
+    c.round(q, float(u(12)), rgb(PANEL)); c.outline(q, float(u(12)), rgb(0x6A3029)); hit(q, nullptr); para(c, q.x + u(20), q.y + u(16), w - u(40), now.title, TEXT, 18, 2); const Rect body{q.x + u(14), q.y + top, w - u(28), q.h - top - u(60)};
     if (now.text) { input(c, {body.x + u(6), body.y, body.w - u(12), u(42)}, 3, entry, now.hint.c_str()); button(c, {q.x + q.w - u(170), q.y + q.h - u(50), u(150), u(36)}, local ? t("Accept", "Aceptar") : t("Give the order", "Dar la orden"), true, [this] { return write(); }); }
     else if (!n) c.textMid({body.x, body.y, body.w, u(40)}, t("Nobody and nothing fits right now.", "Ahora mismo no hay nada adecuado."), u(14), rgb(DIM));
     else rows(c, body, 90, n, rh, [&](int i, Rect r) { const Option& o = now.options[size_t(i)]; card(c, r, false); const bool two = !o.more.empty(); c.text(r.x + u(14), r.y + (two ? u(5) : u(13)), c.ellipsis(o.text, u(14), r.w - u(28), true), u(14), rgb(TEXT), true); if (two) c.text(r.x + u(14), r.y + u(25), c.ellipsis(o.more, u(12), r.w - u(28)), u(12), rgb(DIM)); const J v = o.value; hit(r, [this, v] { return answer(v); }); });

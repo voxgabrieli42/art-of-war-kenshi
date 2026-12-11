@@ -8,6 +8,7 @@ import { applyGovernment, onSuccession, heirOf, clearCourt, minor, isSovereign, 
 import { SECRETS } from './intrigue.js';
 import { COLONIAL } from './colonies.js';
 import { UNIT_COMMANDS, commands } from './units.js';
+import { BATTLE_COMMANDS, setPanicLaw } from './battle.js';
 
 export const RANK_LEVEL = { recruit: 0, member: 1, officer: 2, governor: 3, marshal: 3, steward: 3, ruler: 4 };
 export const JOBS = ['unassigned', 'gatherer', 'builder', 'engineer', 'researcher', 'scientist', 'soldier', 'guard', 'merchant', 'police'];
@@ -336,7 +337,7 @@ export function issueOrder(w, factionId, order = {}) {
     case 'raise_army': case 'march_army': case 'retreat_army': case 'disband_army': {
       const army = w.armies.get(order.army), mine = army?.faction === f.id;
       if ((err = allowed(w, f, actorM, 'reinforce')) && !(mine && commands(f, actorM, army))) return fail(err); // the ruler, a marshal, the high commanders, or the general for their own army
-      if (t === 'raise_army') return raiseArmy(w, f.id, { from: order.from, troops: order.amount, general: order.general, escort: order.on === true });
+      if (t === 'raise_army') return raiseArmy(w, f.id, { from: order.from, troops: order.amount, general: order.general, escort: order.on === true, kit: order.kit ?? null, levy: order.levy === true });
       if (!mine) return fail('not one of your armies');
       if (t === 'march_army') return marchArmy(w, army.id, order.to);
       if (t === 'retreat_army') return retreatArmy(w, army.id);
@@ -344,6 +345,8 @@ export function issueOrder(w, factionId, order = {}) {
     }
     default: {
       if (UNIT_COMMANDS[t]) return actorM.jail ? fail('you are locked up') : UNIT_COMMANDS[t](w, f, actorM, order);
+      if (BATTLE_COMMANDS[t]) return actorM.jail ? fail('you are locked up') : BATTLE_COMMANDS[t](w, f, actorM, order);
+      if (t === 'set_panic_law') return setPanicLaw(f, actorM, order.punishment);
       const d = IMPERIAL[t] ?? SECRETS[t] ?? COLONIAL[t]; if (!d) return fail('unknown order');
       if (!f.empire && !d.any) return fail('your nation is not an empire');
       if (actorM.jail) return fail('you are locked up');

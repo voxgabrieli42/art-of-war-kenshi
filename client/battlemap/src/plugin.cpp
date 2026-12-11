@@ -51,7 +51,7 @@ __attribute__((format(__MINGW_PRINTF_FORMAT, 1, 2))) void say(const char* f, ...
 }
 
 // ── shared state ──
-std::atomic<bool> g_open{false}; std::atomic<int> g_w{0}, g_h{0}, g_mx{0}, g_my{0}; std::atomic<HWND> g_hwnd{nullptr}; std::atomic<bool> g_multiplayer{false}; std::atomic<ULONGLONG> g_closedAt{0}; std::atomic<bool> g_place{false}; // g_place: put the pointer where the mouse already is
+std::atomic<bool> g_open{false}; std::atomic<int> g_w{0}, g_h{0}, g_mx{0}, g_my{0}; std::atomic<HWND> g_hwnd{nullptr}; std::atomic<bool> g_multiplayer{false}; std::atomic<int> g_joinRow{-1}; std::vector<std::string> g_rows; void kmpServer(std::string& server, std::string& name); /* g_rows: KenshiMP's server browser as it read it at the start, fixed from then on */ std::atomic<ULONGLONG> g_closedAt{0}; std::atomic<bool> g_place{false}; // g_place: put the pointer where the mouse already is
 struct Input { enum Kind { Move, Press, Release, Wheel, KeyDown, Char, Command } kind; int x, y, v; };
 std::mutex g_lock; std::condition_variable g_wake; std::deque<Input> g_input; std::shared_ptr<World> g_fresh; Net g_net; Clock::time_point g_netAt; std::string g_player; bool g_dirty = true;
 std::mutex g_frameLock; std::vector<uint8_t> g_frame; int g_fw = 0, g_fh = 0; uint64_t g_frameNo = 0; // the last finished picture
@@ -59,6 +59,7 @@ std::condition_variable g_poll; std::mutex g_pollLock; bool g_pollNow = false;
 Lobby g_lobby; int g_lobbyNo = 0; std::string g_order; std::atomic<bool> g_showPlay{false}, g_auto{false}; // the player's characters, and what the player asked for (under g_lock)
 
 Trade g_trade; int g_tradeNo = 0; std::deque<std::string> g_deals; std::atomic<bool> g_wantsTrade{false}; // Crimson Caravan, and what the player wants of it (under g_lock)
+Chat g_chat; int g_chatNo = 0; std::deque<std::string> g_says; // what the players say to each other, and what this one said on the map (under g_lock)
 Realm g_realm; int g_realmNo = 0; std::deque<std::string> g_orders; std::atomic<bool> g_wantsRealm{false}; // the nation's government, and orders to it (under g_lock)
 std::atomic<int> g_share{int(Share::All)}, g_link{int(Link::None)}; void keepShare(); // Discord: what the player allows, and whether it works
 void post(Input i) { { std::lock_guard<std::mutex> l(g_lock); if (i.kind == Input::Move && !g_input.empty() && g_input.back().kind == Input::Move) g_input.back() = i; else if (g_input.size() < 512) g_input.push_back(i); } g_wake.notify_one(); }
@@ -154,18 +155,21 @@ bool spanish() {
 
 void drawLoop() {
   static Font regular, bold; if (!regular.load(font_regular) || !bold.load(font_bold)) { say("fonts failed"); return; }
-  Canvas c; c.regular = &regular; c.bold = &bold; Ui ui; ui.t.es = spanish(); say("language: %s", ui.t.es ? "es" : "en"); int lastAge = -2, lastW = 0, lastH = 0, lobbyNo = 0, realmNo = 0, tradeNo = 0; bool armed = false, moving = false; Clock::time_point goAt{}; // moving: the last picture has something that moves by itself
+  Canvas c; c.regular = &regular; c.bold = &bold; Ui ui; ui.t.es = spanish(); say("language: %s", ui.t.es ? "es" : "en"); int lastAge = -2, lastW = 0, lastH = 0, lobbyNo = 0, realmNo = 0, tradeNo = 0, chatNo = 0; bool armed = false, moving = false; Clock::time_point goAt{}; // moving: the last picture has something that moves by itself
   for (;;) {
-    std::deque<Input> in; std::shared_ptr<World> fresh; Net net; std::string player; bool dirty, news, ruled, traded; Lobby lobby; Realm realm; Trade trade;
+    std::deque<Input> in; std::shared_ptr<World> fresh; Net net; std::string player; bool dirty, news, ruled, traded; Lobby lobby; Realm realm; Trade trade; Chat chat; bool chatted;
     {
       std::unique_lock<std::mutex> l(g_lock); g_wake.wait_for(l, std::chrono::milliseconds(g_open ? (moving ? 70 : 250) : 2000), [] { return g_dirty || !g_input.empty() || (g_fresh && g_open); });
+      chatted = chatNo != g_chatNo; if (chatted) { chatNo = g_chatNo; chat = g_chat; }
       in.swap(g_input); if (g_open) fresh.swap(g_fresh); dirty = g_dirty; g_dirty = false; news = lobbyNo != g_lobbyNo; if (news) { lobbyNo = g_lobbyNo; lobby = g_lobby; } ruled = realmNo != g_realmNo; if (ruled) { realmNo = g_realmNo; realm = g_realm; } traded = tradeNo != g_tradeNo; if (traded) { tradeNo = g_tradeNo; trade = g_trade; } net = g_net; player = g_player; net.age = net.status ? int(std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - g_netAt).count()) : -1;
     }
     try {
       if (news) { for (Character& q : lobby.characters) q.saved = hasSave(q.save); ui.setLobby(lobby); } // also before the first picture
       if (ruled) ui.setRealm(realm);
       if (traded) ui.setTrade(trade);
+      if (chatted) { ui.setChat(chat); dirty = true; }
       const int w = g_w, h = g_h; if (w < 200 || h < 150) continue;
+      { Servers v; v.rows = g_rows; kmpServer(v.now, v.name); ui.setServers(std::move(v)); }
       ui.resize(w, h); ui.player = player; if (fresh) ui.setWorld(std::move(*fresh)); ui.setNet(net); ui.setGame(gameNow()); if (ui.setShare(Share(g_share.load()), Link(g_link.load()))) dirty = true; if (g_showPlay.exchange(false)) { ui.show(2); armed = g_auto.exchange(false); goAt = {}; } Action act = Action::None;
       // Straight on with the character played last, unless the player touches anything in the next seconds.
       const int counted = ui.seconds; for (const Input& i : in) if (i.kind == Input::Press || i.kind == Input::KeyDown || i.kind == Input::Char || i.kind == Input::Wheel || i.kind == Input::Command) armed = false;
@@ -179,6 +183,8 @@ void drawLoop() {
         if (act == Action::Play) { { std::lock_guard<std::mutex> l(g_lock); g_order = ui.order; g_lobby.busy = true; } poll(); act = Action::None; }
         if (act == Action::Order) { { std::lock_guard<std::mutex> l(g_lock); for (const std::string& o : ui.orders) if (g_orders.size() < 64) g_orders.push_back(o); } poll(); act = Action::None; }
         if (act == Action::Trade) { { std::lock_guard<std::mutex> l(g_lock); for (const std::string& o : ui.orders) if (g_deals.size() < 64) g_deals.push_back(o); } poll(); act = Action::None; }
+        if (act == Action::Chat) { { std::lock_guard<std::mutex> l(g_lock); for (const std::string& o : ui.sayings) if (g_says.size() < 16) g_says.push_back(o); } ui.sayings.clear(); poll(); act = Action::None; } // the map stays open
+        if (act == Action::Join) g_joinRow = ui.joinRow; // the map closes: KenshiMP's menu has to be seen
         if (act == Action::Handover) { { std::lock_guard<std::mutex> l(g_gameLock); if (!g_playing.empty() && g_swap == Swap::None) { g_swap = Swap::Wanted; g_swapAt = Clock::now(); } } poll(); act = Action::None; }
         if (act == Action::Discord) { g_share = int(ui.share); keepShare(); act = Action::None; }
         if (act == Action::Save) { std::lock_guard<std::mutex> l(g_gameLock); if (!g_playing.empty()) g_saveDue = Clock::now(); act = Action::None; }
@@ -222,6 +228,7 @@ int readKmp() {
   }
 }
 Kmp kmpNow() { std::lock_guard<std::mutex> l(g_kmpLock); return g_kmp; }
+void kmpServer(std::string& server, std::string& name) { const Kmp k = kmpNow(); server = k.host.empty() ? std::string() : k.host + ":" + k.port; name = k.name; }
 // KenshiMP always starts as "Player" on 127.0.0.1, because it never reads back what it saved. This is the file it does read.
 void remember(const Kmp& k) {
   static std::string done; const std::string server = k.host + ":" + k.port, now = k.name + "@" + server; if (k.host.empty() || k.name.empty() || k.port.empty() || k.port.find_first_not_of("0123456789") != std::string::npos || k.port.size() > 5 || now == done) return;
@@ -354,7 +361,7 @@ void netLoop() {
   for (;;) {
     std::string host, port, player, note; Net n; std::shared_ptr<World> w; bool same = false;
     const bool menu = gameNow().menu; auto wait = [menu] { std::unique_lock<std::mutex> l(g_pollLock); g_poll.wait_for(l, std::chrono::seconds(g_open || swapping() ? 2 : menu ? 3 : 20), [] { return g_pollNow; }); g_pollNow = false; };
-    try { readKmp(); findServer(host, port, player); if (!player.empty()) lobbyStep(host, port, player); realmStep(host, port, player); tradeStep(host, port, player); trouble.clear(); }
+    try { readKmp(); findServer(host, port, player); if (!player.empty()) lobbyStep(host, port, player); realmStep(host, port, player); tradeStep(host, port, player); chatStep(host, port, player); trouble.clear(); }
     catch (const std::exception& e) { if (trouble != e.what()) say("player data: %s", (trouble = e.what()).c_str()); std::lock_guard<std::mutex> l(g_lock); g_lobby = {}; g_lobby.error = trouble; g_lobbyNo++; g_dirty = true; }
     if (!g_open && Clock::now() - mapAt < std::chrono::seconds(20)) { wait(); continue; }
     mapAt = Clock::now();
@@ -431,6 +438,14 @@ void kmpPress(HWND h, float x, float y, bool sub) {
   RECT r; if (!GetClientRect(h, &r)) return;
   const LPARAM at = MAKELPARAM(int((0.520312f + x * 0.364062f) * r.right), int((0.138889f + y * 0.768519f) * r.bottom)); CallWindowProcA(g_oldProc, h, WM_LBUTTONDOWN, MK_LBUTTON, at); CallWindowProcA(g_oldProc, h, WM_LBUTTONUP, 0, at);
 }
+void kmpF1(HWND h) { CallWindowProcA(g_oldProc, h, WM_KEYDOWN, VK_F1, 1); CallWindowProcA(g_oldProc, h, WM_KEYUP, VK_F1, LPARAM(0xC0000001)); }
+// Joining from our menu: KenshiMP's menu (F1), SERVER BROWSER, the row; in the main menu that only queues it, so F1, JOIN GAME, CONNECT as well.
+void kmpJoin(HWND h, int row) {
+  const bool menu = gameNow().menu; say("joining %s (row %d of KenshiMP's browser)", row < int(g_rows.size()) ? g_rows[size_t(row)].c_str() : "?", row + 1);
+  kmpF1(h); kmpPress(h, 0.5f, 0.535f, false); kmpPress(h, 0.5f, 0.08f + float(row) * 0.085f + 0.0425f, true); readKmp(); // the row it logs is ours, not the player's
+  if (menu) { kmpF1(h); kmpPress(h, 0.5f, 0.295f, false); }
+  kmpPress(h, 0.26f, 0.57f, true); poll();
+}
 void kmpClicked(HWND h) { // after a click in the main menu: do what KenshiMP leaves undone
   const int did = readKmp(); if (did == BROWSER) return kmpPress(h, 0.26f, 0.91f, true); // REFRESH
   if (did != ROW) return;
@@ -439,6 +454,7 @@ void kmpClicked(HWND h) { // after a click in the main menu: do what KenshiMP le
 }
 LRESULT CALLBACK myProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   const bool repeat = l & 0x40000000;
+  if (const int row = g_joinRow.exchange(-1); row >= 0 && row < 8) kmpJoin(h, row);
   if (g_multiplayer.exchange(false)) { CallWindowProcA(g_oldProc, h, WM_KEYDOWN, VK_F1, 1); CallWindowProcA(g_oldProc, h, WM_KEYUP, VK_F1, LPARAM(0xC0000001)); } // KenshiMP opens its own menu with F1
   if (m == WM_KEYDOWN && w == VK_F1) { if (!repeat) { setOpen(!g_open); g_place = true; } return 0; }
   if (m == WM_KEYUP && w == VK_F1) return 0;
@@ -538,6 +554,7 @@ extern "C" __declspec(dllexport) void dllStartPlugin() {
   static bool started = false; if (started) return; started = true;
   char p[MAX_PATH] = {}; HMODULE me = nullptr; GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN, reinterpret_cast<LPCSTR>(&dllStartPlugin), &me); GetModuleFileNameA(me, p, MAX_PATH); g_dir = p; g_dir = g_dir.substr(0, g_dir.find_last_of("\\/") + 1);
   if (GetFullPathNameA(("KenshiOnline_" + std::to_string(GetCurrentProcessId()) + ".log").c_str(), MAX_PATH, p, nullptr)) g_kmpLog = p;
+  { const auto j = nlohmann::json::parse(slurp(appData() + "client.json"), nullptr, false); if (j.is_object() && j.contains("favoriteServers") && j["favoriteServers"].is_array()) for (const auto& f : j["favoriteServers"]) if (f.is_string() && g_rows.size() < 8) g_rows.push_back(f.get<std::string>()); } // as KenshiMP reads it, before remember() writes it
   say("Art Of War"); if (!hookScreen()) return; // without a screen hook the game keeps its own F1
   hookInput(); std::thread(locate).detach(); std::thread(drawLoop).detach(); std::thread(netLoop).detach(); std::thread(presenceLoop).detach();
 }
