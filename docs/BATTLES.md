@@ -69,7 +69,7 @@ A battle becomes a thing of its own with two sides, an **objective** (a place, a
 - **The commander** uses Kenshi's usual camera from above and may take control of the NPCs in his squad. A player whose soldier dies or falls may wait to be revived, or take another soldier of the same rank.
 - **Formations on the ground**, trebuchets, archers firing far and in volleys, war cries, chants, umbrellas, beasts and the parley are shown, not only counted.
 
-Kenshi has squads and an overhead camera of its own. It has no first person, no free movement with WASD and no formations. All of G waits for the decision on the engine.
+Kenshi itself has squads and an overhead camera, and no formations. First person, an over-the-shoulder camera, WASD and a manual combat mode exist as a mod, Direct Control for Kenshi (GPL-3.0), but only under RE_Kenshi, which runs Kenshi 1.0.65 while KenshiMP needs 1.0.68; see `reports/Opciones técnicas para Art of War.md`. All of G waits for the decision on the engine.
 
 ## Built
 
