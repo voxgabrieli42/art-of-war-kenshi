@@ -30,6 +30,7 @@
 #define STB_TRUETYPE_IMPLEMENTATION
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
 #define STBI_NO_LINEAR
 #define STBI_NO_HDR
 #include "fonts.hpp"
@@ -51,7 +52,7 @@ __attribute__((format(__MINGW_PRINTF_FORMAT, 1, 2))) void say(const char* f, ...
 }
 
 // ── shared state ──
-std::atomic<bool> g_open{false}; std::atomic<int> g_w{0}, g_h{0}, g_mx{0}, g_my{0}; std::atomic<HWND> g_hwnd{nullptr}; std::atomic<bool> g_multiplayer{false}; std::atomic<int> g_joinRow{-1}; std::vector<std::string> g_rows; void kmpServer(std::string& server, std::string& name); /* g_rows: KenshiMP's server browser as it read it at the start, fixed from then on */ std::atomic<ULONGLONG> g_closedAt{0}; std::atomic<bool> g_place{false}; // g_place: put the pointer where the mouse already is
+std::atomic<bool> g_open{false}; std::atomic<int> g_w{0}, g_h{0}, g_mx{0}, g_my{0}; std::atomic<HWND> g_hwnd{nullptr}; std::atomic<bool> g_multiplayer{false}; std::atomic<int> g_joinRow{-1}, g_fkey{0}; /* g_fkey: F2, F3 or F4, for the drawing thread */ std::vector<std::string> g_rows; void kmpServer(std::string& server, std::string& name); /* g_rows: KenshiMP's server browser as it read it at the start, fixed from then on */ std::atomic<ULONGLONG> g_closedAt{0}; std::atomic<bool> g_place{false}; // g_place: put the pointer where the mouse already is
 struct Input { enum Kind { Move, Press, Release, Wheel, KeyDown, Char, Command } kind; int x, y, v; };
 std::mutex g_lock; std::condition_variable g_wake; std::deque<Input> g_input; std::shared_ptr<World> g_fresh; Net g_net; Clock::time_point g_netAt; std::string g_player; bool g_dirty = true;
 std::mutex g_frameLock; std::vector<uint8_t> g_frame; int g_fw = 0, g_fh = 0; uint64_t g_frameNo = 0; // the last finished picture
@@ -155,7 +156,8 @@ bool spanish() {
 
 void drawLoop() {
   static Font regular, bold; if (!regular.load(font_regular) || !bold.load(font_bold)) { say("fonts failed"); return; }
-  Canvas c; c.regular = &regular; c.bold = &bold; Ui ui; ui.t.es = spanish(); say("language: %s", ui.t.es ? "es" : "en"); int lastAge = -2, lastW = 0, lastH = 0, lobbyNo = 0, realmNo = 0, tradeNo = 0, chatNo = 0; bool armed = false, moving = false; Clock::time_point goAt{}; // moving: the last picture has something that moves by itself
+  Canvas c; c.regular = &regular; c.bold = &bold; Ui ui;
+  for (const char* n : {"KenshiAoW_background.jpg", "KenshiAoW_background.png"}) { int w = 0, h = 0, k = 0; if (unsigned char* d = stbi_load((g_dir + n).c_str(), &w, &h, &k, 4)) { if (w > 0 && h > 0 && w <= 8192 && h <= 8192) { auto p = std::make_shared<Picture>(); p->w = w; p->h = h; p->px.assign(d, d + size_t(w) * h * 4); ui.backdropPicture = p; say("background: %s, %dx%d", n, w, h); } stbi_image_free(d); if (ui.backdropPicture) break; } } ui.t.es = spanish(); say("language: %s", ui.t.es ? "es" : "en"); int lastAge = -2, lastW = 0, lastH = 0, lobbyNo = 0, realmNo = 0, tradeNo = 0, chatNo = 0; bool armed = false, moving = false; Clock::time_point goAt{}; // moving: the last picture has something that moves by itself
   for (;;) {
     std::deque<Input> in; std::shared_ptr<World> fresh; Net net; std::string player; bool dirty, news, ruled, traded; Lobby lobby; Realm realm; Trade trade; Chat chat; bool chatted;
     {
@@ -169,6 +171,7 @@ void drawLoop() {
       if (traded) ui.setTrade(trade);
       if (chatted) { ui.setChat(chat); dirty = true; }
       const int w = g_w, h = g_h; if (w < 200 || h < 150) continue;
+      if (const int f = g_fkey.exchange(0)) { const bool want = ui.functionKey(f, g_open); if (want && !g_open) g_place = true; setOpen(want); dirty = true; }
       { Servers v; v.rows = g_rows; kmpServer(v.now, v.name); ui.setServers(std::move(v)); }
       ui.resize(w, h); ui.player = player; if (fresh) ui.setWorld(std::move(*fresh)); ui.setNet(net); ui.setGame(gameNow()); if (ui.setShare(Share(g_share.load()), Link(g_link.load()))) dirty = true; if (g_showPlay.exchange(false)) { ui.show(2); armed = g_auto.exchange(false); goAt = {}; } Action act = Action::None;
       // Straight on with the character played last, unless the player touches anything in the next seconds.
@@ -458,6 +461,7 @@ LRESULT CALLBACK myProc(HWND h, UINT m, WPARAM w, LPARAM l) {
   if (g_multiplayer.exchange(false)) { CallWindowProcA(g_oldProc, h, WM_KEYDOWN, VK_F1, 1); CallWindowProcA(g_oldProc, h, WM_KEYUP, VK_F1, LPARAM(0xC0000001)); } // KenshiMP opens its own menu with F1
   if (m == WM_KEYDOWN && w == VK_F1) { if (!repeat) { setOpen(!g_open); g_place = true; } return 0; }
   if (m == WM_KEYUP && w == VK_F1) return 0;
+  if ((m == WM_KEYDOWN || m == WM_KEYUP) && (w == VK_F2 || w == VK_F3 || w == VK_F4)) { if (m == WM_KEYDOWN && !repeat) { g_fkey = int(w - VK_F1) + 1; { std::lock_guard<std::mutex> l(g_lock); g_dirty = true; } g_wake.notify_one(); } return 0; } // the pages of Nation, straight away
   if (!g_open) { const LRESULT r = CallWindowProcA(g_oldProc, h, m, w, l); if (m == WM_LBUTTONDOWN && gameNow().menu) kmpClicked(h); return r; }
   int x = 0, y = 0;
   switch (m) {

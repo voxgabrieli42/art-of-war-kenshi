@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstring>
 #include <deque>
+#include <tuple>
 #include <functional>
 #include <memory>
 #include "canvas.hpp"
@@ -20,7 +21,7 @@ struct Chat { bool known = false; std::vector<ChatLine> lines; std::string error
 struct Servers { std::vector<std::string> rows; std::string now, name; }; // KenshiMP's browser, row by row as it read them; the server and name of the last connection
 enum class Link : int { None, Looking, Open, File }; // Discord: the server has no application, not found, connected, through the Linux helper
 enum class Key : int { Up, Down, Left, Right, In, Out, Fit, Territory, Next, Prev, Tab, Escape, Back, Enter, Digit }; // Digit + n: the keys 1 to 9
-enum Tab : int { MAP, FACTIONS, PLAY, COMMAND, REALM, TRADE, TABS };
+enum Tab : int { MAP, FACTIONS, PLAY, COMMAND, REALM, TRADE, REPUTE, TABS }; // FACTIONS, REALM, TRADE and REPUTE are the pages of one section, Nation
 
 class MapUi {
  public:
@@ -45,6 +46,14 @@ class MapUi {
   void setChat(const Chat& c) { if (!chat_.known && c.known && !c.lines.empty()) chatSeen = c.lines.back().seq; chat_ = c; } // what was said before the first look is not new
   std::deque<std::string> sayings; // for the plugin, after Action::Chat
   void unfocus() { field = 0; }
+  // F2 factions, F3 government and then trade, F4 reputation; the key of the page on screen closes the menu. Returns whether it is open after.
+  bool functionKey(int f, bool open) {
+    if (f == 3 && open && tab == REALM) { tab = TRADE; field = 0; return true; }
+    const int want = f == 2 ? FACTIONS : f == 3 ? REALM : REPUTE;
+    if (open && (tab == want || (f == 3 && tab == TRADE))) return false;
+    tab = want; field = 0; return true;
+  }
+  std::shared_ptr<const Picture> backdropPicture; // KenshiAoW_background.jpg, when the player has one
   void setServers(Servers v) { servers_ = std::move(v); }
   int joinRow = -1; // after Action::Join
   void changeServer(bool on) { picking = on; } // for preview.cpp
@@ -103,7 +112,7 @@ class MapUi {
       return Action::None;
     }
     if (k == Key::Tab) { for (int i = 0; i < TABS; i++) if (SHOWN[i] == tab) { tab = SHOWN[(i + 1) % TABS]; break; } return Action::None; }
-    if (tab == REALM || tab == TRADE) return Action::None;
+    if (tab == REALM || tab == TRADE || tab == REPUTE) return Action::None;
     if (tab == 2) { if (k == Key::Up) wheel(listR.x, listR.y, 1); if (k == Key::Down) wheel(listR.x, listR.y, -1); return Action::None; }
     if (tab == 1) { if (k == Key::Up) wheel(tableR.x, tableR.y, 1); if (k == Key::Down) wheel(tableR.x, tableR.y, -1); return Action::None; }
     const float step = 80 * s / scale(); const int mid[2] = {mapR.x + mapR.w / 2, mapR.y + mapR.h / 2};
@@ -119,13 +128,16 @@ class MapUi {
   void draw(Canvas& c) {
     if (c.w != W || c.h != H) c.resize(W, H);
     c.clipAll(); hits.clear(); alive_ = false; c.fill({0, 0, W, H}, rgb(BG)); backdrop(c);
-    header(c); footer(c); const Rect body{0, u(52), W, H - u(52) - u(26)}; // the footer first: its pill is not among the last buttons of a page
-    bounds = {0, 0, W, H}; covered = modal(); if (tab == PLAY) join(c, body); else if (!world) waiting(c, body); else if (tab == FACTIONS) factions(c, body); else if (tab == REALM) government(c, body); else if (tab == TRADE) market(c, body); else battle(c, body);
+    header(c); footer(c); Rect body{0, u(52), W, H - u(52) - u(26)}; // the footer first: its pill is not among the last buttons of a page
+    bounds = {0, 0, W, H}; covered = modal(); if (inNation(tab)) { lastNation = tab; pages(c, {0, body.y, W, u(42)}); body.y += u(42); body.h -= u(42); }
+    if (tab == PLAY) join(c, body); else if (!world) waiting(c, body); else if (tab == FACTIONS) factions(c, body); else if (tab == REALM) government(c, body); else if (tab == TRADE) market(c, body); else if (tab == REPUTE) reputation(c, body); else battle(c, body);
     chatBox(c); over_(c); c.clipAll(); c.outline({0, 0, W, H}, 0, rgb(0x5A2A26), float(std::max(1, u(1))));
   }
 
  protected:
-  static constexpr int SHOWN[TABS] = {PLAY, MAP, FACTIONS, COMMAND, REALM, TRADE}; // the order of the tabs on the screen: the way in first
+  static constexpr int SHOWN[TABS] = {PLAY, MAP, FACTIONS, REALM, TRADE, REPUTE, COMMAND}; // the order Tab goes through them: the way in first, the nation's pages together
+  static bool inNation(int t) { return t == FACTIONS || t == REALM || t == TRADE || t == REPUTE; }
+  int lastNation = FACTIONS; // the page of Nation a click on it goes back to
   static constexpr uint32_t BG = 0x120A09, PANEL = 0x1D0F0E, CARD = 0x2A1514, LINE = 0x4A231F, TEXT = 0xF2E6D8, DIM = 0xAD958A, RED = 0xE8412F, GOLD = 0xE2B34B, GREEN = 0x8CC062, BLUE = 0x6FA8DC; // war: blood, ash and old brass
   static constexpr uint32_t BLOOD = 0xA8201A, BLOOD_HI = 0xC92E22; // the main buttons
   struct Hit { Rect r; std::function<Action()> f; };
@@ -203,12 +215,12 @@ class MapUi {
     c.fill({0, 0, W, u(52)}, rgb(PANEL)); c.fill({0, u(52) - std::max(1, u(2)), W, std::max(1, u(2))}, rgb(BLOOD));
     c.circle(float(u(26)), float(u(26)), float(u(6)), rgb(RED)); c.ring(float(u(26)), float(u(26)), float(u(11)), std::max(1.f, s * 1.6f), rgb(RED, 0.5f));
     int x = c.text(u(46), u(14), "ART OF WAR", u(18), rgb(TEXT), true) + u(26);
-    const char* names[] = {t("Battle Map", "Mapa de batalla"), t("Factions", "Facciones"), t("Play", "Jugar"), t("Command", "Mando"), t("Government", "Gobierno"), t("Trade", "Comercio"), t("Multiplayer", "Multijugador")};
-    for (int k = 0; k < TABS; k++) { // joining a server is on the Play tab: one menu for all
-      const int i = k < TABS ? SHOWN[k] : TABS, w = c.textWidth(names[i], u(14), true) + u(28); const Rect r{x, u(9), w, u(34)}; const bool sel = i == tab;
+    const std::pair<int, const char*> top[] = {{PLAY, t("Play", "Jugar")}, {MAP, t("Battle Map", "Mapa de batalla")}, {FACTIONS, t("Nation", "Nación")}, {COMMAND, t("Command", "Mando")}};
+    for (const auto& [goes, name] : top) { // one menu for all: joining a server is on Play, factions, economy and reputation under Nation
+      const int i = goes == FACTIONS ? lastNation : goes; const char* label = name; const int w = c.textWidth(label, u(14), true) + u(28); const Rect r{x, u(9), w, u(34)}; const bool sel = goes == FACTIONS ? inNation(tab) : i == tab;
       if (sel) { c.round(r, float(u(7)), rgb(0x4A1D19)); c.fill({r.x + u(10), r.y + r.h - u(3), r.w - u(20), u(2)}, rgb(RED)); } else if (over(r)) c.round(r, float(u(7)), rgb(0x2E1614));
-      c.textMid(r, names[i], u(14), rgb(sel ? TEXT : DIM), true);
-      hit(r, [this, i] { if (i == TABS) return Action::Multiplayer; tab = i; field = 0; return Action::None; }); x += w + u(6);
+      c.textMid(r, label, u(14), rgb(sel ? TEXT : DIM), true);
+      hit(r, [this, i] { tab = i; field = 0; return Action::None; }); x += w + u(6);
     }
     const Rect close{W - u(44), u(11), u(30), u(30)}; if (over(close)) c.round(close, float(u(6)), rgb(0x3A2226));
     const float a = float(close.x + u(9)), b = float(close.y + u(9)), e = float(u(12)); c.line(a, b, a + e, b + e, 2 * s, rgb(TEXT)); c.line(a + e, b, a, b + e, 2 * s, rgb(TEXT)); hit(close, [] { return Action::Close; });
@@ -253,9 +265,33 @@ class MapUi {
     if (open) { input(c, {r.x + u(8), r.y + r.h - u(40), w - u(16), u(32)}, 5, chatting, t("Say something to everyone · Enter sends · Esc leaves", "Di algo a todos · Enter envía · Esc sale")); if (!chat_.lines.empty()) chatSeen = std::max(chatSeen, chat_.lines.back().seq); }
   }
   // ── the background: dark blood above, ash below, two crossed swords behind everything ──
+  // The player's picture (KenshiAoW_background.jpg next to the plugin) covers the screen; without it, red clouds in the Chinese manner.
+  // Either is made once for each size of the screen and darkened, so that the text and the cards stay readable on it.
+  Picture backdrop_; int backdropFor = 0;
   void backdrop(Canvas& c) {
-    const int band = std::max(2, u(6)); for (int y = 0; y < H; y += band) c.fill({0, y, W, band}, mix(rgb(0x2C0F0C), rgb(0x0B0606), float(y) / float(std::max(1, H))));
-    emblem(c, "swords", float(W) * 0.5f, float(H) * 0.56f, float(std::min(W, H)) * 0.34f, rgb(RED, 0.06f), rgb(BG));
+    const int key = W * 10007 + H + (backdropPicture ? 7 : 0); if (backdropFor == key && backdrop_.w == W && backdrop_.h == H) return c.whole(backdrop_);
+    Canvas b; b.resize(W, H); const int band = std::max(2, u(6)); for (int y = 0; y < H; y += band) b.fill({0, y, W, band}, mix(rgb(0x2C0F0C), rgb(0x0B0606), float(y) / float(std::max(1, H))));
+    if (const Picture* p = backdropPicture.get(); p && p->w > 0 && p->h > 0 && p->px.size() >= size_t(p->w) * p->h * 4) { // cover: as large as needed to fill it, cut in the middle
+      const float k = std::max(float(W) / float(p->w), float(H) / float(p->h)); const float ox = (float(p->w) - float(W) / k) / 2, oy = (float(p->h) - float(H) / k) / 2;
+      for (int y = 0; y < H; y++) { const int sy = std::clamp(int(oy + (float(y) + 0.5f) / k), 0, p->h - 1); for (int x = 0; x < W; x++) { const int sx = std::clamp(int(ox + (float(x) + 0.5f) / k), 0, p->w - 1);
+        const uint8_t* s_ = &p->px[(size_t(sy) * p->w + sx) * 4]; uint8_t* d = &b.px[(size_t(y) * W + x) * 4]; for (int i = 0; i < 3; i++) d[i] = s_[i]; d[3] = 255; } }
+    } else clouds(b);
+    if (const Picture* p = backdropPicture.get(); p && !p->px.empty()) { // a wash, darker the brighter the picture is: cream letters stay readable on any of them
+      double sum = 0; size_t n = 0; for (size_t i = 0; i + 3 < p->px.size(); i += 4 * 97) { sum += 0.2126 * p->px[i] + 0.7152 * p->px[i + 1] + 0.0722 * p->px[i + 2]; n++; }
+      const float light = n ? float(sum / double(n) / 255.0) : 0.5f; b.fill({0, 0, W, H}, rgb(0x0B0606, std::clamp(1.f - 0.13f / std::max(0.05f, light), 0.45f, 0.88f)));
+    }
+    emblem(b, "swords", float(W) * 0.5f, float(H) * 0.56f, float(std::min(W, H)) * 0.34f, rgb(RED, 0.05f), rgb(BG));
+    backdrop_.w = W; backdrop_.h = H; backdrop_.px = b.px; backdropFor = key; c.whole(backdrop_);
+  }
+  void clouds(Canvas& b) { // xiangyun: rows of curled clouds, each a few round puffs with a spiral at the end
+    const float S = float(std::min(W, H)) / 9.f; unsigned seed = 7; auto rnd = [&seed] { seed = seed * 1103515245u + 12345u; return float((seed >> 8) & 0xFFFF) / 65535.f; };
+    for (int row = 0; row < 7; row++) for (int k = 0; k < 6; k++) {
+      const float cx = (float(k) + (row % 2 ? 0.5f : 0.f) + rnd() * 0.3f) * float(W) / 5.2f - S, cy = float(row) * float(H) / 5.6f + rnd() * S * 0.5f, r = S * (0.55f + rnd() * 0.35f);
+      const Colour fillK = rgb(0x5A1712, 0.35f), lineK = rgb(0xC9962B, 0.16f);
+      const float puffs[4][3] = {{-1.1f, 0.15f, 0.55f}, {-0.35f, -0.2f, 0.75f}, {0.45f, -0.05f, 0.65f}, {1.05f, 0.2f, 0.45f}};
+      for (const auto& q : puffs) { b.circle(cx + q[0] * r, cy + q[1] * r, q[2] * r, fillK); b.ring(cx + q[0] * r, cy + q[1] * r, q[2] * r, std::max(1.f, r * 0.035f), lineK); }
+      float px_ = cx + 1.05f * r, py = cy + 0.2f * r; for (int i = 1; i <= 40; i++) { const float t = float(i) / 40.f * 9.4f, rr = 0.45f * r * (1 - float(i) / 46.f); const float nx = cx + 1.05f * r + std::cos(t) * rr, ny = cy + 0.2f * r + std::sin(t) * rr; b.line(px_, py, nx, ny, std::max(1.f, r * 0.03f), lineK); px_ = nx; py = ny; }
+    }
   }
   // ── joining a server: KenshiMP's own browser, worked from here ──
   Servers servers_; bool picking = false;
@@ -279,6 +315,51 @@ class MapUi {
     y += u(10); const int bw = picking ? (w - u(10)) / 2 : w;
     button(c, {x, y, bw, u(38)}, t("KenshiMP menu: host, settings", "Menú de KenshiMP: anfitrión, ajustes"), false, [] { return Action::Multiplayer; });
     if (picking) button(c, {x + bw + u(10), y, bw, u(38)}, t("Back", "Volver"), false, [this] { picking = false; return Action::None; });
+  }
+  // ── Nation: its pages, under the header ──
+  void pages(Canvas& c, Rect r) {
+    c.fill(r, rgb(0x170C0B, 0.94f)); c.fill({r.x, r.y + r.h - 1, r.w, 1}, rgb(LINE));
+    const std::tuple<int, const char*, const char*> p[] = {{FACTIONS, t("Factions", "Facciones"), "F2"}, {REALM, t("Government", "Gobierno"), "F3"}, {TRADE, t("Trade", "Comercio"), "F3"}, {REPUTE, t("Reputation", "Reputación"), "F4"}};
+    int x = u(46); for (const auto& [goes, name, key] : p) {
+      const int tw = c.textWidth(name, u(13), true), kw = c.textWidth(key, u(10), true) + u(10), w = tw + kw + u(30); const Rect q{x, r.y + u(7), w, u(28)}; const bool sel = tab == goes;
+      c.round(q, float(u(14)), rgb(sel ? BLOOD : over(q) ? 0x361A17 : 0x241211)); if (!sel) c.outline(q, float(u(14)), rgb(LINE), 1.f);
+      const int tx = c.text(q.x + u(13), q.y + u(6), name, u(13), rgb(sel ? TEXT : DIM), true) + u(8); const Rect kq{tx, q.y + u(6), kw, u(16)}; c.round(kq, float(u(4)), rgb(sel ? 0x6E1A14 : 0x2E1614)); c.textMid(kq, key, u(10), rgb(sel ? TEXT : GOLD), true);
+      hit(q, [this, g = goes] { tab = g; field = 0; return Action::None; }); x += w + u(8);
+    }
+  }
+  // ── Reputation: where you stand, and how your nation stands with the others ──
+  void reputation(Canvas& c, Rect b) {
+    const int iw = std::min(b.w - u(48), u(1120)); const Rect in{b.x + (b.w - iw) / 2, b.y + u(18), iw, b.h - u(36)}; const You& y = lobby.you; const World& w = *world;
+    c.text(in.x, in.y, t("Reputation", "Reputación"), u(24), rgb(TEXT), true); c.text(in.x, in.y + u(36), t("Where you stand, and how your nation stands with the others.", "Dónde estás tú, y cómo está tu nación con las demás."), u(14), rgb(DIM));
+    const int top = in.y + u(70), lw = std::min(u(400), in.w * 2 / 5), gap = u(16); const Rect left{in.x, top, lw, in.h - (top - in.y)}, right{in.x + lw + gap, top, in.w - lw - gap, in.h - (top - in.y)};
+    // you
+    Rect me{left.x, left.y, left.w, u(232)}; c.round(me, float(u(10)), rgb(PANEL)); c.outline(me, float(u(10)), rgb(LINE), 1.f); int yy = me.y + u(16);
+    c.text(me.x + u(18), yy, t("YOU", "TÚ"), u(11), rgb(GOLD), true); yy += u(22);
+    auto row = [&](const char* k, const std::string& v, uint32_t col) { c.text(me.x + u(18), yy, k, u(13), rgb(DIM)); c.textRight(me.x + me.w - u(18), yy, c.ellipsis(v.empty() ? "—" : v, u(13), me.w - u(150), true), u(13), rgb(col), true); yy += u(26); };
+    const std::string ground = y.relation == "own" ? t("your own land", "tu propia tierra") : y.relation == "war" ? t("enemy land", "tierra enemiga") : y.relation == "allied" ? t("allied land", "tierra aliada") : y.relation == "vassal" ? t("a vassal's land", "tierra vasalla") : y.relation.empty() ? std::string() : t("neutral land", "tierra neutral");
+    row(t("Character", "Personaje"), y.name, TEXT); row(t("Nation", "Nación"), y.nation.empty() ? t("none", "ninguna") : y.nation, TEXT); row(t("Post", "Cargo"), y.post.empty() ? y.role : y.post, TEXT);
+    row(t("House", "Casa"), y.house, TEXT); row(t("Standing on", "Pisas"), ground.empty() ? y.ground : ground + (y.ground.empty() ? "" : " · " + y.ground), y.relation == "war" ? RED : y.relation == "own" || y.relation == "allied" ? GREEN : TEXT);
+    row(t("Jail", "Cárcel"), y.jailed ? t("jailed", "encarcelado") : t("free", "libre"), y.jailed ? RED : GREEN);
+    // bounties that touch your nation
+    Rect bo{left.x, me.y + me.h + gap, left.w, left.h - me.h - gap}; c.round(bo, float(u(10)), rgb(PANEL)); c.outline(bo, float(u(10)), rgb(LINE), 1.f); yy = bo.y + u(16);
+    c.text(bo.x + u(18), yy, t("BOUNTIES", "RECOMPENSAS"), u(11), rgb(GOLD), true); yy += u(24); int shown = 0;
+    for (auto it = w.events.rbegin(); it != w.events.rend() && yy < bo.y + bo.h - u(40); ++it) { if (it->category != "bounty" || (y.faction >= 0 && std::find(it->factions.begin(), it->factions.end(), y.faction) == it->factions.end())) continue;
+      for (const std::string& q : c.wrap(it->title, u(12), bo.w - u(36), 2)) { c.text(bo.x + u(18), yy, q, u(12), rgb(TEXT)); yy += u(18); } yy += u(8); shown++; }
+    if (!shown) c.text(bo.x + u(18), yy, y.faction >= 0 ? t("Nobody has a price on your nation.", "Nadie ha puesto precio a tu nación.") : t("No bounties lately.", "No hay recompensas recientes."), u(13), rgb(DIM));
+    // the others
+    c.round(right, float(u(10)), rgb(PANEL)); c.outline(right, float(u(10)), rgb(LINE), 1.f); yy = right.y + u(16); const Faction* own = y.faction >= 0 ? w.faction(y.faction) : nullptr;
+    c.text(right.x + u(18), yy, own ? t("YOUR NATION AND THE OTHERS", "TU NACIÓN Y LAS DEMÁS") : t("THE NATIONS", "LAS NACIONES"), u(11), rgb(GOLD), true); yy += u(26);
+    std::vector<const Faction*> others; for (const Faction& f : w.factions) if (!own || f.id != own->id) others.push_back(&f); std::sort(others.begin(), others.end(), [](const Faction* a, const Faction* b2) { return a->score > b2->score; });
+    const int foot = u(52); size_t i = 0; int kenshiLine = 0;
+    for (; i < others.size() && yy + u(34) < right.y + right.h - foot; i++) { const Faction& f = *others[i];
+      std::string st = t("Neutral", "Neutral"); uint32_t col = DIM;
+      if (own) { const bool war = w.atWar(own->id, f.id), ally = w.alliances.count({std::min(own->id, f.id), std::max(own->id, f.id)}) > 0, mine = std::find(own->vassals.begin(), own->vassals.end(), f.id) != own->vassals.end(), lord = own->lord == f.id;
+        if (war) { st = t("At war", "En guerra"); col = RED; } else if (lord) { st = t("Your lord", "Tu señor"); col = GOLD; } else if (mine) { st = t("Your vassal", "Tu vasalla"); col = GOLD; } else if (ally) { st = t("Allied", "Aliada"); col = GREEN; } }
+      const Rect q{right.x + u(10), yy - u(5), right.w - u(20), u(32)}; if (over(q)) c.round(q, float(u(6)), rgb(0x2A1514)); c.fill({q.x + u(6), q.y + u(7), u(3), q.h - u(14)}, f.colour);
+      c.text(q.x + u(18), yy, c.ellipsis(f.name, u(14), q.w - u(300), true), u(14), rgb(TEXT), true); c.textRight(q.x + q.w - u(150), yy + u(2), t("power ", "poder ") + std::to_string(f.score), u(12), rgb(DIM));
+      const int sw = c.textWidth(st, u(12), true) + u(20); const Rect chip{q.x + q.w - sw - u(8), q.y + u(5), sw, u(22)}; c.round(chip, float(u(11)), rgb(col, 0.18f)); c.textMid(chip, st, u(12), rgb(col), true); yy += u(34); }
+    if (i < others.size()) c.text(right.x + u(18), yy, std::to_string(others.size() - i) + t(" more: see Factions (F2).", " más: míralas en Facciones (F2)."), u(12), rgb(DIM));
+    for (const std::string& q : c.wrap(t("Kenshi's own factions (Holy Nation, Shek…) will show here once your game's relations with them are read reliably.", "Las facciones propias de Kenshi (Nación Santa, Shek…) aparecerán aquí cuando se lean con fiabilidad las relaciones de tu partida."), u(11), right.w - u(36), 2)) { c.text(right.x + u(18), right.y + right.h - foot + u(6) + kenshiLine * u(16), q, u(11), rgb(DIM)); kenshiLine++; }
   }
   void waiting(Canvas& c, Rect b) {
     c.textMid({b.x, b.y + b.h / 2 - u(40), b.w, u(30)}, t("Waiting for the war map…", "Esperando el mapa de la guerra…"), u(20), rgb(TEXT), true);
@@ -353,7 +434,7 @@ class MapUi {
     if (lobby.characters.empty()) c.textMid({listR.x, listR.y + u(60), listR.w, u(30)}, t("You have no characters this season yet.", "Aún no tienes personajes en esta temporada."), u(15), rgb(DIM));
     const Character* lit = nullptr; for (size_t i = 0; i < lobby.characters.size(); i++) {
       const Character& p = lobby.characters[i]; const Rect r{listR.x, listR.y + int(i) * ch - listScroll, listR.w - u(10), ch - u(10)}; if (r.y + r.h < listR.y || r.y > listR.y + listR.h) continue;
-      const int top = std::max(r.y, listR.y), id = p.id; c.round(r, float(u(10)), rgb(over(r) ? 0x361A17 : CARD)); c.outline(r, float(u(10)), rgb(over(r) ? GREEN : LINE)); const int tw = u(170);
+      const int top = std::max(r.y, listR.y), id = p.id; c.round(r, float(u(10)), rgb(over(r) ? 0x361A17 : CARD)); c.outline(r, float(u(10)), rgb(over(r) ? GOLD : LINE)); const int tw = u(170);
       c.text(r.x + u(18), r.y + u(12), c.ellipsis(p.name, u(18), r.w - tw - u(30), true), u(18), rgb(TEXT), true);
       const std::string sub = p.faction.empty() ? t("No nation", "Sin nación") : (p.title.empty() ? t.rankName(p.rank) : t.title(p.title)) + " · " + p.faction; c.text(r.x + u(18), r.y + u(42), c.ellipsis(sub, u(13), r.w - tw - u(30)), u(13), rgb(p.faction.empty() ? DIM : GOLD));
       if (over(r)) lit = &p;
@@ -368,7 +449,7 @@ class MapUi {
   void wanderer(Canvas& c, Rect r, const Character& p) {
     alive_ = true; const float T = float(std::fmod(clock(), 3600.0)), k = float(std::min(r.h - u(84), u(250))) / 100.f; c.round(r, float(u(10)), rgb(PANEL)); c.outline(r, float(u(10)), rgb(LINE)); c.clip(r.inset(u(1)));
     const float gx = float(r.x + r.w / 2), gy = float(r.y + r.h - u(64)), W_ = float(r.w);
-    for (int i = 0; i < 26; i++) c.fill({r.x, r.y + i * (int(gy) - r.y) / 26, r.w, (int(gy) - r.y) / 26 + 1}, mix(rgb(0x1B2129), rgb(0x3A3024), float(i) / 26.f)); // dusk over the desert
+    for (int i = 0; i < 26; i++) c.fill({r.x, r.y + i * (int(gy) - r.y) / 26, r.w, (int(gy) - r.y) / 26 + 1}, mix(rgb(0x2A1514), rgb(0x3A3024), float(i) / 26.f)); // dusk over the desert
     c.ellipse(float(r.x) + W_ * 0.15f, gy + 2 * k, W_ * 0.55f, 13 * k, rgb(0x2E281F)); c.ellipse(float(r.x) + W_ * 0.9f, gy + 3 * k, W_ * 0.5f, 10 * k, rgb(0x2A241C)); c.fill({r.x, int(gy + 2 * k), r.w, r.y + r.h - int(gy + 2 * k)}, rgb(0x2B251D));
     for (int i = 0; i < 8; i++) { const float f = std::fmod(T * (0.035f + 0.011f * float(i)) + 0.37f * float(i), 1.f); c.circle(float(r.x) + f * W_, gy - (8 + 11 * float(i)) * k + std::sin(T * 0.8f + float(i)) * 2 * k, std::max(1.f, 0.9f * s), rgb(0xD9C6A0, 0.25f + 0.2f * std::sin(f * 3.14f))); } // dust on the wind
     const float br = std::sin(T * 2.1f), sw = std::sin(T * 0.55f), hx = gx + sw * 1.4f * k, hy = gy - 45 * k + br * 0.3f * k, sy_ = gy - 75 * k + br * 0.9f * k, head = sy_ - 11 * k, nx = hx + sw * 0.5f * k;
@@ -406,7 +487,7 @@ class MapUi {
     else if (f.known) { can = f.ok; need_(f.buildings >= f.needBuildings, t("Your own town in Kenshi: ", "Tu ciudad en Kenshi: ") + std::to_string(f.buildings) + " / " + std::to_string(f.needBuildings) + t(" buildings", " edificios")); need_(f.people >= f.needPeople, t("People there: ", "Gente allí: ") + std::to_string(f.people) + " / " + std::to_string(f.needPeople) + (f.players ? t(" (", " (") + std::to_string(f.players) + t(" players)", " jugadores)") : std::string())); }
     need_(true, t("A banner", "Un estandarte")); (void)y;
     const Rect go{x, own.y + own.h - u(54), w, u(40)}; if (can) button(c, go, t("Found and start", "Fundar y empezar"), true, [this] { return play("found", -1); });
-    else { c.round(go, float(u(7)), rgb(0x1F262E)); c.textMid(go, t("Not yet: see the requirements", "Aún no: mira los requisitos"), u(13), rgb(DIM), true); }
+    else { c.round(go, float(u(7)), rgb(0x2E1715)); c.textMid(go, t("Not yet: see the requirements", "Aún no: mira los requisitos"), u(13), rgb(DIM), true); }
   }
   void nations(Canvas& c, Rect b) {
     const int side = u(360), gap = u(16), rh = u(56); const Rect alone{b.x + b.w - side, b.y, side, u(132)}, own{alone.x, alone.y + alone.h + gap, side, std::max(u(188), b.h - u(132) - gap - u(52))}, list{b.x, b.y, b.w - side - gap, b.h};
@@ -663,11 +744,11 @@ class MapUi {
     const int x0 = tb.x + u(16), aw = tb.w - u(32); struct Col { const char* name; float at; bool right; };
     const Col col[] = {{"#", 0, false}, {t("Faction and ruler", "Facción y gobernante"), 0.035f, false}, {t("Occupation", "Ocupación"), 0.36f, false}, {t("Armies", "Ejércitos"), 0.565f, true}, {t("Cities", "Ciudades"), 0.64f, true}, {"Cats", 0.72f, true}, {t("Routes", "Rutas"), 0.775f, true}, {t("Allies", "Aliados"), 0.84f, true}, {t("Power", "Poder"), 0.865f, false}};
     c.fill({tb.x, tb.y, tb.w, head}, rgb(PANEL)); for (const Col& q : col) { const int x = x0 + int(aw * q.at); if (q.right) c.textRight(x, tb.y + u(13), q.name, u(11), rgb(DIM), true); else c.text(x, tb.y + u(13), q.name, u(11), rgb(DIM), true); }
-    tableR = {tb.x, tb.y + head, tb.w, tb.h - head}; tableMax = std::max(0, int(w.factions.size()) * rh - tableR.h); tableScroll = std::clamp(tableScroll, 0, tableMax); c.clip(tableR); const int best = std::max(1, w.factions.empty() ? 1 : w.factions[0].score);
+    tableR = {tb.x, tb.y + head, tb.w, tb.h - head}; tableMax = std::max(0, int(w.factions.size()) * rh - tableR.h); tableScroll = std::clamp(tableScroll, 0, tableMax); c.fill(tableR, rgb(BG)); /* opaque: the background picture stays behind the table */ c.clip(tableR); const int best = std::max(1, w.factions.empty() ? 1 : w.factions[0].score);
     for (size_t i = 0; i < w.factions.size(); i++) {
       const Faction& f = w.factions[i]; const Rect r{tb.x, tableR.y + int(i) * rh - tableScroll, tb.w, rh}; if (r.y + r.h < tableR.y || r.y > tableR.y + tableR.h) continue;
       auto X = [&](int k) { return x0 + int(aw * col[k].at); }; const int my1 = r.y + u(20);
-      if (f.id == sel) c.fill(r, rgb(0x223040)); else if (over(r)) c.fill(r, rgb(0x1A232D)); else if (i % 2) c.fill(r, rgb(0x11171E)); c.fill({r.x, r.y, u(4), r.h}, f.colour);
+      if (f.id == sel) c.fill(r, rgb(0x3A1916)); else if (over(r)) c.fill(r, rgb(0x2A1514)); else if (i % 2) c.fill(r, rgb(0x1A0E0D)); c.fill({r.x, r.y, u(4), r.h}, f.colour);
       c.text(X(0), my1, std::to_string(i + 1), u(13), rgb(DIM)); const int nameW = X(2) - X(1) - u(14); const std::string you = f.id == own ? t("  YOU", "  TÚ") : ""; const int yw = you.empty() ? 0 : c.textWidth(you, u(11), true);
       int e = c.text(X(1), r.y + u(9), c.ellipsis(f.name, u(15), nameW - yw, true), u(15), rgb(TEXT), true); if (yw) c.text(e, r.y + u(12), you, u(11), rgb(GREEN), true);
       c.text(X(1), r.y + u(31), c.ellipsis((f.ruler.empty() ? "—" : t.title(f.title) + " " + f.ruler) + " · " + t.rank(f.rank), u(12), nameW), u(12), mix(f.colour, rgb(0xFFFFFF), 0.45f));

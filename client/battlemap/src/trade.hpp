@@ -223,7 +223,7 @@ class Ui : public RealmUi {
   }
   const Picture* pictureOf(const J& g) const { if (!trade_.icons) return nullptr; const auto i = trade_.icons->find(str(g, "sid")); return i == trade_.icons->end() ? nullptr : iconAt(i->second); }
   void icon(Canvas& c, Rect r, const J& g) { // the game's own picture of it, or a crate with its first letter
-    c.round(r, float(u(6)), rgb(0x1A2028)); c.outline(r, float(u(6)), rgb(0x3A2C2E));
+    c.round(r, float(u(6)), rgb(0x2A1514)); c.outline(r, float(u(6)), rgb(0x3A2C2E));
     if (const Picture* p = pictureOf(g)) { c.picture(*p, r.inset(u(3))); return; }
     const Rect b = r.inset(std::max(u(7), r.w / 5)); const float w = std::max(1.f, 1.5f * s); c.round(b, float(u(2)), rgb(0x6B4E2E)); c.outline(b, float(u(2)), rgb(0x3E2B18), w); c.line(float(b.x), float(b.y), float(b.x + b.w), float(b.y + b.h), w, rgb(0x3E2B18)); c.line(float(b.x + b.w), float(b.y), float(b.x), float(b.y + b.h), w, rgb(0x3E2B18));
     const std::string n = str(g, "name"); if (!n.empty() && uint8_t(n[0]) < 128) c.textHalo(b.x + b.w / 2 - c.textWidth(n.substr(0, 1), u(13), true) / 2, b.y + b.h / 2 - u(9), n.substr(0, 1), u(13), rgb(0xFFE6C0), true);
@@ -286,7 +286,7 @@ class Ui : public RealmUi {
     std::vector<std::pair<bool, std::string>> shown = chat_; if (shown.empty()) shown.push_back({false, t("Greetings. This one keeps the depot of Crimson Caravan. Ask where your goods are, what this one sells, or about guards, insurance and routes.", "Saludos. Este guarda el depósito de Crimson Caravan. Pregunta dónde está tu mercancía, qué vende este, o por guardias, seguro y rutas.")});
     int by = log.y + log.h - u(10); const int bw = log.w * 4 / 5;
     for (size_t i = shown.size(); i-- > 0 && by > log.y;) { const bool mine = shown[i].first; const auto lines = c.wrap(shown[i].second, u(13), bw - u(24), 8); int tw_ = 0; for (const std::string& z : lines) tw_ = std::max(tw_, c.textWidth(z, u(13))); const int h = int(lines.size()) * u(19) + u(14), qw = std::min(bw, tw_ + u(26)); by -= h; const Rect q{mine ? log.x + log.w - qw - u(10) : log.x + u(10), by, qw, h};
-      c.round(q, float(u(8)), mine ? rgb(0x26313C) : rgb(0x3A1618)); c.outline(q, float(u(8)), mine ? rgb(LINE) : rgb(0x7A2A2A)); for (size_t j = 0; j < lines.size(); j++) c.text(q.x + u(12), q.y + u(7) + int(j) * u(19), lines[j], u(13), rgb(mine ? TEXT : 0xFFD9D2)); by -= u(8); }
+      c.round(q, float(u(8)), mine ? rgb(0x3A1C19) : rgb(0x3A1618)); c.outline(q, float(u(8)), mine ? rgb(LINE) : rgb(0x7A2A2A)); for (size_t j = 0; j < lines.size(); j++) c.text(q.x + u(12), q.y + u(7) + int(j) * u(19), lines[j], u(13), rgb(mine ? TEXT : 0xFFD9D2)); by -= u(8); }
     c.clipAll(); const int iy = m.y + m.h - u(42); input(c, {m.x, iy, m.w - u(118), u(42)}, 4, said, t("Ask him something…", "Pregúntale algo…")); button(c, {m.x + m.w - u(110), iy, u(110), u(42)}, t("Say", "Decir"), true, [this] { field = 4; return spoke(); });
   }
   void market(Canvas& c, Rect b) override {

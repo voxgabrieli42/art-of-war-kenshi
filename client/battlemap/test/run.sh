@@ -40,7 +40,7 @@ has() { if news | grep -qx -- "$2"; then ok "$1"; else bad "$1 (wanted '$2', got
 hasnt() { if news | grep -qE -- "$2"; then bad "$1 (got: $(news | tr '\n' ';'))"; else ok "$1"; fi; }
 pixel() { import -window root "$w/p.png" 2>/dev/null; convert "$w/p.png" -format "%[fx:int(255*p{$1,$2}.r)],%[fx:int(255*p{$1,$2}.g)],%[fx:int(255*p{$1,$2}.b)]" info:; }
 colour() { local p; p=$(pixel "$2" "$3"); if [ "$(awk -F, -v w="$4" 'function d(x){return x<0?-x:x}{split(w,q,",");print (d($1-q[1])<5&&d($2-q[2])<5&&d($3-q[3])<5)}' <<< "$p")" = "$5" ]; then ok "$1"; else bad "$1 (pixel $2,$3 is $p)"; fi; }
-tab_trade=${TAB_TRADE:-642}; now_button=${NOW_BUTTON:-"1315 480"}; tab_multi=${TAB_MULTI:-818}; game="140,107,63"; panel="21,28,36"; card="1114 819" # the Discord button of the player's card on the map
+tab_trade=${TAB_TRADE:-642}; now_button=${NOW_BUTTON:-"1315 480"}; tab_multi=${TAB_MULTI:-818}; game="140,107,63"; panel="29,15,14"; card="1114 819" # the Discord button of the player's card on the map
 
 formats="rgba bgra rgb10"; [ "${ONLY:-}" = join ] && formats=""
 for format in $formats; do
