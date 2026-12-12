@@ -60,6 +60,7 @@ class Canvas {
   Font* regular = nullptr; Font* bold = nullptr;
 
   void resize(int W, int H) { w = W; h = H; px.assign(size_t(W) * H * 4, 255); clipAll(); }
+  void whole(const Picture& p) { if (p.w == w && p.h == h && p.px.size() == px.size()) px = p.px; } // a picture as large as the canvas, as it is
   void clip(Rect r) { cx0_ = std::clamp(r.x, 0, w); cy0_ = std::clamp(r.y, 0, h); cx1_ = std::clamp(r.x + r.w, cx0_, w); cy1_ = std::clamp(r.y + r.h, cy0_, h); }
   void clipAll() { cx0_ = cy0_ = 0; cx1_ = w; cy1_ = h; }
 

@@ -9,6 +9,7 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
 #include "stb_image_write.h"
 #include "fonts.hpp"
 #include "trade.hpp"
@@ -27,6 +28,7 @@ int main(int argc, char** argv) {
     std::printf("%s  %.0f ms\n", p.c_str(), ms);
   };
   Net n; n.server = "100.64.0.1:4043"; n.error = "connection refused"; ui.setNet(n); save("0-waiting");
+  if (const char* bg = std::getenv("AOW_BACKGROUND")) { int w = 0, h = 0, k = 0; if (unsigned char* d = stbi_load(bg, &w, &h, &k, 4)) { auto p = std::make_shared<Picture>(); p->w = w; p->h = h; p->px.assign(d, d + size_t(w) * h * 4); stbi_image_free(d); ui.backdropPicture = p; save("0b-background"); } else { std::printf("cannot read %s\n", bg); return 1; } }
   World w = parseWorld(text); const World first = w; ui.setWorld(w); n = {true, 200, 23, text.size(), 1, n.server, ""}; ui.setNet(n);
   save("1-map"); ui.move(W / 3, H / 2); save("1b-hover"); ui.key(Key::Next); save("2-event"); ui.key(Key::Fit); ui.wheel(W / 3, H / 2, 5); save("3-zoom"); ui.press(W / 3, H / 2); ui.move(W / 3 + 60, H / 2 + 30); save("4-drag"); ui.release();
   ui.key(Key::Fit); ui.key(Key::Tab); save("5-factions"); if (first.factions.size() > 2) ui.pick(first.factions[2].id); save("6-faction"); ui.key(Key::Tab); save("7-selected");
@@ -106,6 +108,9 @@ int main(int argc, char** argv) {
       Servers sv; sv.rows = {"100.96.56.109:27800", "127.0.0.1:27800", "aow.example.net:27800"}; sv.now = "100.96.56.109:27800"; sv.name = "Cao"; ui.setServers(sv); ui.show(PLAY); save("73-server-strip");
       ui.changeServer(true); save("74-servers"); int joined = -1; for (const auto& p : ui.areas()) { ui.show(PLAY); ui.changeServer(true); ui.draw(c); if (ui.press(p.first, p.second) == Action::Join) { joined = ui.joinRow; break; } ui.release(); } ui.release();
       if (joined != 0) { std::printf("joining a server does not work (%d)\n", joined); return 1; } ui.changeServer(false); std::printf("servers: the first Join gives row 1\n");
+      ui.unfocus(); ui.show(REPUTE); save("75-reputation"); ui.show(FACTIONS); save("76-nation-factions");
+      { const bool a = ui.functionKey(4, false), b = ui.functionKey(3, true), b2 = ui.functionKey(3, true); const bool onTrade = b2; const bool c3 = ui.functionKey(3, true), d = ui.functionKey(2, true), e = ui.functionKey(2, true);
+        if (!a || !b || !onTrade || c3 || !d || e) { std::printf("F2-F4 are wrong: %d %d %d %d %d %d\n", a, b, onTrade, c3, d, e); return 1; } std::printf("F2-F4: F4 opens, F3 government then trade then closes, F2 twice closes\n"); }
     }
     ui.show(MAP); ui.key(Key::Fit); save("56-couriers"); std::set<std::string> did; int shots = 0; auto take_ = [&](Action a) { if (a == Action::Trade) for (const std::string& o : ui.orders) did.insert(detail::str(J::parse(o), "type")); if (a == Action::Handover) did.insert("(now)"); };
     for (int round = 0; round < 3; round++) for (int i = 0; i < 5; i++) { ui.show(TRADE); ui.tradePage(i); ui.draw(c); const size_t n = ui.areas().size(); for (size_t k = 0; k < n + 8; k++) { // what one press builds up the next one finds
