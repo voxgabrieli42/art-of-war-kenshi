@@ -10,6 +10,7 @@ import { startMapServer } from './mapapi.js';
 import { Caravan } from './caravan.js';
 import { botDoor } from './botdoor.js';
 import { Players, discordFrom, ensureSeason, carryPlayers, announceEnd, SEASON_DAYS } from './players.js';
+import DiscordIntegration from './discord.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 4040);
@@ -34,6 +35,17 @@ if (seasonDays != null && !(seasonDays > 0 && seasonDays <= 3650)) { console.err
 ensureSeason(world, { days: seasonDays });
 console.log(`season ${world.era.n} ends ${new Date(world.era.end).toISOString()}`);
 if (state.resumed) markEveryoneOffline(world); // no game server is connected yet after a restart
+
+// Discord integration: webhooks, Rich Presence, Three-Kingdoms Pipeline
+const discord = new DiscordIntegration({
+  webhookUrl: process.env.DISCORD_WEBHOOK_URL,
+  botToken: process.env.DISCORD_BOT_TOKEN,
+  clientId: process.env.DISCORD_CLIENT_ID,
+  guildId: process.env.DISCORD_GUILD_ID,
+  threeKingdomsEnabled: process.env.THREE_KINGDOMS_ENABLED !== '0',
+  threeKingdomsEndpoint: process.env.THREE_KINGDOMS_ENDPOINT || 'http://localhost:5000'
+});
+await discord.init();
 
 // The bridge to the Kenshi game server. Local-only unless BRIDGE_HOST says otherwise; every connection must prove
 // it knows the shared key (data/bridge.key), so exposing it on a private network such as a tailnet is reasonable.
@@ -94,6 +106,10 @@ const meta = () => ({ bridge: bridge ? { host: BRIDGE_HOST, port: BRIDGE_PORT, .
 function broadcast() {
   if (!clients.size) { state.lastSeq = world.seq; return; }
   const events = world.events.filter((e) => e.seq > state.lastSeq);
+
+  // Process Discord webhooks for critical events
+  discord.processWorldEvents(world, state.lastSeq);
+
   state.lastSeq = world.seq;
   const payload = `event: tick\ndata: ${JSON.stringify({ meta: meta(), snapshot: snapshot(world), events })}\n\n`;
   for (const c of clients) c.write(payload);
@@ -192,6 +208,32 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+
+  // Discord Integration Endpoints
+  if (req.method === 'GET' && url.pathname === '/api/discord/status') {
+    return json(res, 200, discord.getRichPresenceState(world));
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/discord/create-item') {
+    const origin = req.headers.origin;
+    if (origin && !LOCAL.test(new URL(origin).host)) { res.writeHead(403); return res.end('forbidden origin'); }
+    let body = '';
+    req.on('data', (d) => { body += d; if (body.length > 10000) req.destroy(); });
+    req.on('end', async () => {
+      let payload; try { payload = JSON.parse(body || '{}'); } catch { return json(res, 400, { error: 'bad json' }); }
+      const result = await discord.createItemFromPrompt(payload.prompt, payload.factionId);
+      return json(res, result ? 200 : 500, result || { error: 'Failed to create item' });
+    });
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/discord/postal') {
+    const origin = req.headers.origin;
+    if (origin && !LOCAL.test(new URL(origin).host)) { res.writeHead(403); return res.end('forbidden origin'); }
+    const postal = await discord.createPostalService(world);
+    return json(res, 200, postal);
+  }
+
   res.writeHead(404); res.end('not found');
 });
 
