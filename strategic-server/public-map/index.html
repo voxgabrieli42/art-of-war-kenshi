@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Art of War · mapa en vivo</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1><span class="dot"></span>ART OF WAR</h1>
+  <p id="status">Cargando el mapa…</p>
+</header>
+<main>
+  <section class="map">
+    <canvas id="map" aria-label="Mapa de la guerra"></canvas>
+    <div id="tip" hidden></div>
+  </section>
+  <aside>
+    <h2>Batallas</h2>
+    <ul id="battles"><li class="dim">ninguna</li></ul>
+    <h2>Naciones más fuertes</h2>
+    <ol id="factions"></ol>
+    <h2>Noticias</h2>
+    <ul id="events"></ul>
+  </aside>
+</main>
+<footer>Se actualiza solo cada 10 segundos. Los jugadores no aparecen en el mapa.</footer>
+<script src="/app.js"></script>
+</body>
+</html>
