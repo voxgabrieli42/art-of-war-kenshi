@@ -233,7 +233,7 @@ class MapUi {
     std::string a = "API  GET http://" + (net.server.empty() ? std::string("?") : net.server) + "/v1/map";
     if (net.ok) a += "   " + std::to_string(net.status) + "   " + std::to_string(net.ms) + " ms   " + t.number(double(net.bytes) / 1024) + " KB   " + (net.age < 2 ? t("updated now", "actualizado ahora") : std::string(t("updated ", "actualizado hace ")) + std::to_string(net.age) + t(" s ago", " s"));
     else a += "   " + net.error;
-    const std::string keys = tab == COMMAND ? t("click select · Shift+click add · right click march or attack · 1-9 armies · wheel zoom · F1 close", "clic: elegir · Mayús+clic: añadir · clic derecho: marchar o atacar · 1-9: ejércitos · rueda: zoom · F1: cerrar") : tab == REALM ? t("Tab trade · F1 close", "Tab: comercio · F1: cerrar") : tab == TRADE ? t("click goods to hand them over · wheel scroll · Tab play · F1 close", "clic en la mercancía: entregarla · rueda: desplazar · Tab: jugar · F1: cerrar") : tab == 2 ? t("F1 close", "F1: cerrar") : tab == 0 ? t("wheel zoom · drag move · J/K events · F fit · T territory · Tab factions · F1 close", "rueda: zoom · arrastrar: mover · J/K: eventos · F: ajustar · T: territorio · Tab: facciones · F1: cerrar") : t("Tab command · F1 close", "Tab: mando · F1: cerrar");
+    const std::string keys = tab == COMMAND ? t("click select · Shift+click add · right click march or attack · 1-9 armies · wheel zoom · F1 close", "clic: elegir · Mayús+clic: añadir · clic derecho: marchar o atacar · 1-9: ejércitos · rueda: zoom · F1: cerrar") : tab == REALM ? t("Tab trade · F1 close", "Tab: comercio · F1: cerrar") : tab == TRADE ? t("click goods to hand them over · wheel scroll · Tab reputation · F1 close", "clic en la mercancía: entregarla · rueda: desplazar · Tab: reputación · F1: cerrar") : tab == PLAY ? t("F2 factions · F3 government · F4 reputation · F1 close", "F2: facciones · F3: gobierno · F4: reputación · F1: cerrar") : tab == MAP ? t("wheel zoom · drag move · J/K events · F fit · T territory · Tab factions · F1 close", "rueda: zoom · arrastrar: mover · J/K: eventos · F: ajustar · T: territorio · Tab: facciones · F1: cerrar") : tab == FACTIONS ? t("Tab government · F1 close", "Tab: gobierno · F1: cerrar") : t("Tab command · F1 close", "Tab: mando · F1: cerrar"); // Tab follows SHOWN
     const int kw = c.textWidth(keys, u(11)); const int px = chatPill(c, y); c.text(px, y + u(6), c.ellipsis(a, u(11), std::max(u(20), W - kw - u(48) - px)), u(11), rgb(net.ok ? DIM : RED)); c.textRight(W - u(14), y + u(6), keys, u(11), rgb(DIM));
   }
   // ── the chat: a pill in the footer, and above it what was said ──
@@ -267,9 +267,9 @@ class MapUi {
   // ── the background: dark blood above, ash below, two crossed swords behind everything ──
   // The player's picture (KenshiAoW_background.jpg next to the plugin) covers the screen; without it, red clouds in the Chinese manner.
   // Either is made once for each size of the screen and darkened, so that the text and the cards stay readable on it.
-  Picture backdrop_; int backdropFor = 0;
+  Picture backdrop_; const Picture* backdropOf = nullptr; // backdrop_ is made from this picture (null: the clouds) at backdrop_.w x backdrop_.h
   void backdrop(Canvas& c) {
-    const int key = W * 10007 + H + (backdropPicture ? 7 : 0); if (backdropFor == key && backdrop_.w == W && backdrop_.h == H) return c.whole(backdrop_);
+    if (!backdrop_.px.empty() && backdropOf == backdropPicture.get() && backdrop_.w == W && backdrop_.h == H) return c.whole(backdrop_);
     Canvas b; b.resize(W, H); const int band = std::max(2, u(6)); for (int y = 0; y < H; y += band) b.fill({0, y, W, band}, mix(rgb(0x2C0F0C), rgb(0x0B0606), float(y) / float(std::max(1, H))));
     if (const Picture* p = backdropPicture.get(); p && p->w > 0 && p->h > 0 && p->px.size() >= size_t(p->w) * p->h * 4) { // cover: as large as needed to fill it, cut in the middle
       const float k = std::max(float(W) / float(p->w), float(H) / float(p->h)); const float ox = (float(p->w) - float(W) / k) / 2, oy = (float(p->h) - float(H) / k) / 2;
@@ -281,7 +281,7 @@ class MapUi {
       const float light = n ? float(sum / double(n) / 255.0) : 0.5f; b.fill({0, 0, W, H}, rgb(0x0B0606, std::clamp(1.f - 0.13f / std::max(0.05f, light), 0.45f, 0.88f)));
     }
     emblem(b, "swords", float(W) * 0.5f, float(H) * 0.56f, float(std::min(W, H)) * 0.34f, rgb(RED, 0.05f), rgb(BG));
-    backdrop_.w = W; backdrop_.h = H; backdrop_.px = b.px; backdropFor = key; c.whole(backdrop_);
+    backdrop_.w = W; backdrop_.h = H; backdrop_.px = b.px; backdropOf = backdropPicture.get(); c.whole(backdrop_);
   }
   void clouds(Canvas& b) { // xiangyun: rows of curled clouds, each a few round puffs with a spiral at the end
     const float S = float(std::min(W, H)) / 9.f; unsigned seed = 7; auto rnd = [&seed] { seed = seed * 1103515245u + 12345u; return float((seed >> 8) & 0xFFFF) / 65535.f; };
@@ -343,7 +343,8 @@ class MapUi {
     // bounties that touch your nation
     Rect bo{left.x, me.y + me.h + gap, left.w, left.h - me.h - gap}; c.round(bo, float(u(10)), rgb(PANEL)); c.outline(bo, float(u(10)), rgb(LINE), 1.f); yy = bo.y + u(16);
     c.text(bo.x + u(18), yy, t("BOUNTIES", "RECOMPENSAS"), u(11), rgb(GOLD), true); yy += u(24); int shown = 0;
-    for (auto it = w.events.rbegin(); it != w.events.rend() && yy < bo.y + bo.h - u(40); ++it) { if (it->category != "bounty" || (y.faction >= 0 && std::find(it->factions.begin(), it->factions.end(), y.faction) == it->factions.end())) continue;
+    // the server sends the events newest first: the latest bounties come first
+    for (auto it = w.events.begin(); it != w.events.end() && yy < bo.y + bo.h - u(40); ++it) { if (it->category != "bounty" || (y.faction >= 0 && std::find(it->factions.begin(), it->factions.end(), y.faction) == it->factions.end())) continue;
       for (const std::string& q : c.wrap(it->title, u(12), bo.w - u(36), 2)) { c.text(bo.x + u(18), yy, q, u(12), rgb(TEXT)); yy += u(18); } yy += u(8); shown++; }
     if (!shown) c.text(bo.x + u(18), yy, y.faction >= 0 ? t("Nobody has a price on your nation.", "Nadie ha puesto precio a tu nación.") : t("No bounties lately.", "No hay recompensas recientes."), u(13), rgb(DIM));
     // the others
@@ -364,7 +365,7 @@ class MapUi {
   void waiting(Canvas& c, Rect b) {
     c.textMid({b.x, b.y + b.h / 2 - u(40), b.w, u(30)}, t("Waiting for the war map…", "Esperando el mapa de la guerra…"), u(20), rgb(TEXT), true);
     c.textMid({b.x, b.y + b.h / 2, b.w, u(24)}, net.error.empty() ? t("Asking the server", "Consultando al servidor") : net.error, u(14), rgb(DIM));
-    c.textMid({b.x, b.y + b.h / 2 + u(28), b.w, u(24)}, t("To join a server, open the Multiplayer tab.", "Para unirte a un servidor, abre la pestaña Multijugador."), u(14), rgb(DIM));
+    c.textMid({b.x, b.y + b.h / 2 + u(28), b.w, u(24)}, t("To join a server, open the Play tab.", "Para unirte a un servidor, abre la pestaña Jugar."), u(14), rgb(DIM));
   }
 
   // ── joining: a character, then a nation, then the world ──

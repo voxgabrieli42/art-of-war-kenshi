@@ -157,7 +157,7 @@ bool spanish() {
 void drawLoop() {
   static Font regular, bold; if (!regular.load(font_regular) || !bold.load(font_bold)) { say("fonts failed"); return; }
   Canvas c; c.regular = &regular; c.bold = &bold; Ui ui;
-  for (const char* n : {"KenshiAoW_background.jpg", "KenshiAoW_background.png"}) { int w = 0, h = 0, k = 0; if (unsigned char* d = stbi_load((g_dir + n).c_str(), &w, &h, &k, 4)) { if (w > 0 && h > 0 && w <= 8192 && h <= 8192) { auto p = std::make_shared<Picture>(); p->w = w; p->h = h; p->px.assign(d, d + size_t(w) * h * 4); ui.backdropPicture = p; say("background: %s, %dx%d", n, w, h); } stbi_image_free(d); if (ui.backdropPicture) break; } } ui.t.es = spanish(); say("language: %s", ui.t.es ? "es" : "en"); int lastAge = -2, lastW = 0, lastH = 0, lobbyNo = 0, realmNo = 0, tradeNo = 0, chatNo = 0; bool armed = false, moving = false; Clock::time_point goAt{}; // moving: the last picture has something that moves by itself
+  for (const char* n : {"KenshiAoW_background.jpg", "KenshiAoW_background.png"}) { int w = 0, h = 0, k = 0; if (unsigned char* d = stbi_load((g_dir + n).c_str(), &w, &h, &k, 4)) { if (w > 0 && h > 0 && w <= 4096 && h <= 4096) { auto p = std::make_shared<Picture>(); p->w = w; p->h = h; p->px.assign(d, d + size_t(w) * h * 4); ui.backdropPicture = p; say("background: %s, %dx%d", n, w, h); } else say("background: %s is %dx%d, larger than 4096x4096: not used", n, w, h); stbi_image_free(d); if (ui.backdropPicture) break; } } ui.t.es = spanish(); say("language: %s", ui.t.es ? "es" : "en"); int lastAge = -2, lastW = 0, lastH = 0, lobbyNo = 0, realmNo = 0, tradeNo = 0, chatNo = 0; bool armed = false, moving = false; Clock::time_point goAt{}; // moving: the last picture has something that moves by itself
   for (;;) {
     std::deque<Input> in; std::shared_ptr<World> fresh; Net net; std::string player; bool dirty, news, ruled, traded; Lobby lobby; Realm realm; Trade trade; Chat chat; bool chatted;
     {
@@ -170,8 +170,9 @@ void drawLoop() {
       if (ruled) ui.setRealm(realm);
       if (traded) ui.setTrade(trade);
       if (chatted) { ui.setChat(chat); dirty = true; }
+      const int fkey = g_fkey.exchange(0); // taken even when the window is too small, so that it does not go off seconds later
       const int w = g_w, h = g_h; if (w < 200 || h < 150) continue;
-      if (const int f = g_fkey.exchange(0)) { const bool want = ui.functionKey(f, g_open); if (want && !g_open) g_place = true; setOpen(want); dirty = true; }
+      if (const int f = fkey) { const bool want = ui.functionKey(f, g_open); if (want && !g_open) g_place = true; setOpen(want); dirty = true; }
       { Servers v; v.rows = g_rows; kmpServer(v.now, v.name); ui.setServers(std::move(v)); }
       ui.resize(w, h); ui.player = player; if (fresh) ui.setWorld(std::move(*fresh)); ui.setNet(net); ui.setGame(gameNow()); if (ui.setShare(Share(g_share.load()), Link(g_link.load()))) dirty = true; if (g_showPlay.exchange(false)) { ui.show(2); armed = g_auto.exchange(false); goAt = {}; } Action act = Action::None;
       // Straight on with the character played last, unless the player touches anything in the next seconds.

@@ -22,11 +22,18 @@ async function upstream(p, shape) {
   } catch { return { at: Date.now(), status: 502, body: JSON.stringify({ error: 'the war server is not answering' }) }; }
 }
 
-http.createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x'), send = (code, type, body, more = {}) => { res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', ...SAFE, ...more }); res.end(req.method === 'HEAD' ? undefined : body); };
+async function answer(req, res) {
+  const send = (code, type, body, more = {}) => { res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store', ...SAFE, ...more }); res.end(req.method === 'HEAD' ? undefined : body); };
+  let url; try { url = new URL(req.url, 'http://x'); } catch { return send(400, 'text/plain', 'bad address'); } // e.g. "GET //[": new URL throws
   if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'text/plain', 'only reading', { allow: 'GET, HEAD' });
   const f = FILES[url.pathname]; if (f) return send(200, f[1], fs.readFileSync(path.join(here, f[0])));
   if (url.pathname === '/api/map') { const r = await upstream('/v1/map?events=40', publicMap); return send(r.status, 'application/json', r.body); }
   if (url.pathname === '/api/season') { const r = await upstream('/v1/season', (s) => s); return send(r.status, 'application/json', r.body); }
   send(404, 'text/plain', 'not here');
-}).listen(PORT, HOST, () => console.log(`public map on http://${HOST}:${PORT} (reads ${MAP})`));
+}
+
+// A rejected promise here would end the process (Node 15+), and with it the public map: every failure becomes a 500.
+http.createServer((req, res) => answer(req, res).catch((e) => {
+  console.error('public map:', e?.message ?? e);
+  if (!res.headersSent) { res.writeHead(500, { 'content-type': 'text/plain', ...SAFE }); res.end('something broke'); } else res.destroy();
+})).listen(PORT, HOST, () => console.log(`public map on http://${HOST}:${PORT} (reads ${MAP})`));
